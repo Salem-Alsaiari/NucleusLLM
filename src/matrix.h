@@ -35,8 +35,12 @@ Matrix add(const Matrix& A, const Matrix& B);
 
 Matrix hadamard(const Matrix& A, const Matrix& B);
 
+Matrix scale(const Matrix& A, double scalar);
+
 Matrix transpose(const Matrix& A);
 
 Matrix multiply(const Matrix& A, const Matrix& B);
+
+double dot(const Matrix& A, const Matrix& B);
 
 #endif

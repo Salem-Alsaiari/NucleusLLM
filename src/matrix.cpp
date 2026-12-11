@@ -146,3 +146,37 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
 
     return result;
 }
+
+Matrix scale(const Matrix& A, double scalar) {
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) * scalar;
+        }
+    }
+
+    return result;
+}
+
+double dot(const Matrix& A, const Matrix& B) {
+    if (A.cols() != 1 || B.cols() != 1) {
+        throw std::invalid_argument(
+            "Dot product requires column vectors."
+        );
+    }
+
+    if (A.rows() != B.rows()) {
+        throw std::invalid_argument(
+            "Vectors must have the same length."
+        );
+    }
+
+    double result = 0.0;
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        result += A(i, 0) * B(i, 0);
+    }
+
+    return result;
+}

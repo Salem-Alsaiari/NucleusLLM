@@ -68,5 +68,33 @@ int main() {
     std::cout << "\nA Hadamard D:\n";
     F.print();
 
+
+    Matrix G = scale(A, 3.0);
+
+    std::cout << "\nA * 3:\n";
+    G.print();
+
+
+    Matrix v1(3, 1);
+    v1(0, 0) = 1;
+    v1(1, 0) = 2;
+    v1(2, 0) = 3;
+
+    Matrix v2(3, 1);
+    v2(0, 0) = 4;
+    v2(1, 0) = 5;
+    v2(2, 0) = 6;
+    std::cout << "Vector v1:\n";
+
+    v1.print();
+    std::cout << "Vector v2:\n";
+
+    v2.print();
+
+    double result = dot(v1, v2);
+
+    std::cout << "\nDot product: " << result << '\n';
+
+
     return 0;
 }
