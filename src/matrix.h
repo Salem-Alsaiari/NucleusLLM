@@ -33,6 +33,8 @@ public:
 // Matrix operations
 Matrix add(const Matrix& A, const Matrix& B);
 
+Matrix hadamard(const Matrix& A, const Matrix& B);
+
 Matrix transpose(const Matrix& A);
 
 Matrix multiply(const Matrix& A, const Matrix& B);

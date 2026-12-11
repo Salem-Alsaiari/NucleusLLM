@@ -63,5 +63,10 @@ int main() {
     std::cout << "\nA + D:\n";
     E.print();
 
+    Matrix F = hadamard(A, D);
+
+    std::cout << "\nA Hadamard D:\n";
+    F.print();
+
     return 0;
 }
