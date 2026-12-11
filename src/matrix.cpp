@@ -1,0 +1,129 @@
+
+#include "matrix.h"
+
+#include <iostream>
+#include <stdexcept>
+#include <limits>
+
+// Constructor
+Matrix::Matrix(std::size_t rows, std::size_t cols,
+               double initial_value)
+    : rows_(rows), cols_(cols) {
+
+    if (rows == 0 || cols == 0) {
+        throw std::invalid_argument(
+            "Matrix dimensions must be positive."
+        );
+    }
+
+    if (rows > std::numeric_limits<std::size_t>::max() / cols) {
+        throw std::length_error("Matrix dimensions are too large.");
+    }
+
+    data_.assign(rows * cols, initial_value);
+}
+
+// Get dimensions
+std::size_t Matrix::rows() const {
+    return rows_;
+}
+
+std::size_t Matrix::cols() const {
+    return cols_;
+}
+
+// Access element (modifiable)
+double& Matrix::operator()(std::size_t row,
+                           std::size_t col) {
+
+    if (row >= rows_ || col >= cols_) {
+        throw std::out_of_range("Matrix index out of range.");
+    }
+
+    return data_[row * cols_ + col];
+}
+
+// Access element (read-only)
+const double& Matrix::operator()(std::size_t row,
+                                 std::size_t col) const {
+
+    if (row >= rows_ || col >= cols_) {
+        throw std::out_of_range("Matrix index out of range.");
+    }
+
+    return data_[row * cols_ + col];
+}
+
+// Print matrix
+void Matrix::print() const {
+
+    for (std::size_t i = 0; i < rows_; i++) {
+
+        for (std::size_t j = 0; j < cols_; j++) {
+            std::cout << (*this)(i, j) << "\t";
+        }
+
+        std::cout << '\n';
+    }
+}
+
+// Matrix addition
+Matrix add(const Matrix& A, const Matrix& B) {
+
+    if (A.rows() != B.rows() || A.cols() != B.cols()) {
+        throw std::invalid_argument(
+            "Matrix dimensions must match for addition."
+        );
+    }
+
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+
+            result(i, j) = A(i, j) + B(i, j);
+        }
+    }
+
+    return result;
+}
+
+// Matrix transpose
+Matrix transpose(const Matrix& A) {
+
+    Matrix result(A.cols(), A.rows());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+
+            result(j, i) = A(i, j);
+        }
+    }
+
+    return result;
+}
+
+// Matrix multiplication
+Matrix multiply(const Matrix& A, const Matrix& B) {
+
+    if (A.cols() != B.rows()) {
+        throw std::invalid_argument(
+            "Incompatible dimensions for multiplication."
+        );
+    }
+
+    Matrix result(A.rows(), B.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+
+        for (std::size_t j = 0; j < B.cols(); j++) {
+
+            for (std::size_t k = 0; k < A.cols(); k++) {
+
+                result(i, j) += A(i, k) * B(k, j);
+            }
+        }
+    }
+
+    return result;
+}

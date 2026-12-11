@@ -1,0 +1,12 @@
+
+# Compiled files
+build/
+*.o
+*.exe
+*.dll
+
+# Debug files
+*.pdb
+
+# Editor settings
+.vscode/
