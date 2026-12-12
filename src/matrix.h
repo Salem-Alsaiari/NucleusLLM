@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <vector>
 #include <iosfwd>
+#include <initializer_list>
+#include <random>
 
 class Matrix {
 private:
@@ -17,6 +19,14 @@ public:
     Matrix(std::size_t rows, std::size_t cols,
            double initial_value = 0.0);
 
+    // Build from rows of values: Matrix A = {{1, 2}, {3, 4}};
+    Matrix(std::initializer_list<std::initializer_list<double>> values);
+
+    // Random values from a normal distribution (mean 0).
+    // Pass the same seeded rng to get the same weights every run.
+    static Matrix random(std::size_t rows, std::size_t cols,
+                         std::mt19937& rng, double stddev = 0.02);
+
     // Get matrix dimensions
     std::size_t rows() const;
     std::size_t cols() const;
@@ -28,7 +38,15 @@ public:
 
     // Print matrix
     void print() const;
+
+    // In-place addition and subtraction
+    Matrix& operator+=(const Matrix& other);
+    Matrix& operator-=(const Matrix& other);
 };
+
+// Operators (same as add / subtract)
+Matrix operator+(const Matrix& A, const Matrix& B);
+Matrix operator-(const Matrix& A, const Matrix& B);
 
 // Matrix operations
 Matrix add(const Matrix& A, const Matrix& B);

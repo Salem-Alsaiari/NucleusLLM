@@ -3,7 +3,9 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <random>
 #include <stdexcept>
+#include <string>
 
 #include "matrix.h"
 
@@ -17,14 +19,6 @@ static bool near(const Matrix& A, const Matrix& B, double tol = 1e-9) {
         for (std::size_t j = 0; j < A.cols(); j++)
             if (!near(A(i, j), B(i, j), tol)) return false;
     return true;
-}
-
-static Matrix make(std::size_t r, std::size_t c, std::initializer_list<double> v) {
-    Matrix M(r, c);
-    auto it = v.begin();
-    for (std::size_t i = 0; i < r; i++)
-        for (std::size_t j = 0; j < c; j++) M(i, j) = *it++;
-    return M;
 }
 
 template <typename F>
@@ -50,9 +44,9 @@ static Matrix numerical_grad(const std::function<double(const Matrix&)>& f,
 }
 
 int main() {
-    Matrix A = make(2, 3, {1, 2, 3, 4, 5, 6});
-    Matrix B = make(3, 2, {7, 8, 9, 10, 11, 12});
-    Matrix D = make(2, 3, {10, 20, 30, 40, 50, 60});
+    Matrix A = Matrix{{1, 2, 3}, {4, 5, 6}};
+    Matrix B = Matrix{{7, 8}, {9, 10}, {11, 12}};
+    Matrix D = Matrix{{10, 20, 30}, {40, 50, 60}};
 
     // Construction and access
     assert(throws([] { Matrix(0, 3); }));
@@ -60,44 +54,72 @@ int main() {
     assert(Matrix(2, 2, 1.5)(1, 1) == 1.5);
 
     // Element-wise ops
-    assert(near(add(A, D), make(2, 3, {11, 22, 33, 44, 55, 66})));
-    assert(near(subtract(D, A), make(2, 3, {9, 18, 27, 36, 45, 54})));
-    assert(near(hadamard(A, D), make(2, 3, {10, 40, 90, 160, 250, 360})));
-    assert(near(scale(A, 3), make(2, 3, {3, 6, 9, 12, 15, 18})));
+    assert(near(add(A, D), Matrix{{11, 22, 33}, {44, 55, 66}}));
+    assert(near(subtract(D, A), Matrix{{9, 18, 27}, {36, 45, 54}}));
+    assert(near(hadamard(A, D), Matrix{{10, 40, 90}, {160, 250, 360}}));
+    assert(near(scale(A, 3), Matrix{{3, 6, 9}, {12, 15, 18}}));
     assert(throws([&] { add(A, B); }));
 
     // Transpose and multiply
-    assert(near(transpose(A), make(3, 2, {1, 4, 2, 5, 3, 6})));
-    assert(near(multiply(A, B), make(2, 2, {58, 64, 139, 154})));
+    assert(near(transpose(A), Matrix{{1, 4}, {2, 5}, {3, 6}}));
+    assert(near(multiply(A, B), Matrix{{58, 64}, {139, 154}}));
     assert(throws([&] { multiply(A, A); }));
 
     // Dot
-    Matrix v1 = make(3, 1, {1, 2, 3}), v2 = make(3, 1, {4, 5, 6});
+    Matrix v1 = Matrix{{1}, {2}, {3}}, v2 = Matrix{{4}, {5}, {6}};
     assert(near(dot(v1, v2), 32));
     assert(throws([&] { dot(A, B); }));
 
     // Softmax: sums to 1, known values, stable for huge inputs
-    Matrix p = softmax(make(3, 1, {2, 1, 0}));
+    Matrix p = softmax(Matrix{{2}, {1}, {0}});
     assert(near(p(0, 0) + p(1, 0) + p(2, 0), 1.0));
     assert(near(p(0, 0), 0.6652409557748219));
-    Matrix big = softmax(make(2, 1, {1000, 1000}));
+    Matrix big = softmax(Matrix{{1000}, {1000}});
     assert(near(big(0, 0), 0.5) && near(big(1, 0), 0.5));
 
     // ReLU
-    assert(near(relu(make(2, 3, {-3, 2, -1, 4, -5, 6})),
-                make(2, 3, {0, 2, 0, 4, 0, 6})));
+    assert(near(relu(Matrix{{-3, 2, -1}, {4, -5, 6}}),
+                Matrix{{0, 2, 0}, {4, 0, 6}}));
 
     // Bias and linear
-    Matrix bias = make(1, 3, {10, 20, 30});
-    assert(near(add_bias(A, bias), make(2, 3, {11, 22, 33, 14, 25, 36})));
-    assert(throws([&] { add_bias(A, make(1, 2, {1, 2})); }));
-    Matrix lin = linear(make(2, 2, {1, 2, 3, 4}), make(2, 2, {2, 1, 1, 3}),
-                        make(1, 2, {1, 2}));
-    assert(near(lin, make(2, 2, {5, 9, 11, 17})));
+    Matrix bias = Matrix{{10, 20, 30}};
+    assert(near(add_bias(A, bias), Matrix{{11, 22, 33}, {14, 25, 36}}));
+    assert(throws([&] { add_bias(A, Matrix{{1, 2}}); }));
+    Matrix lin = linear(Matrix{{1, 2}, {3, 4}}, Matrix{{2, 1}, {1, 3}},
+                        Matrix{{1, 2}});
+    assert(near(lin, Matrix{{5, 9}, {11, 17}}));
 
     // Gradient checker self-test: d/dv1 of dot(v1, v2) is v2
     Matrix g = numerical_grad([&](const Matrix& x) { return dot(x, v2); }, v1);
     assert(near(g, v2, 1e-6));
+
+    // List constructor rejects ragged rows and empty lists
+    assert(throws([] { Matrix{{1, 2}, {3}}; }));
+    assert(throws([] { Matrix m = {}; (void)m; }));
+
+    // Operators
+    assert(near(A + D, add(A, D)));
+    assert(near(D - A, subtract(D, A)));
+    Matrix acc = A;
+    acc += D;
+    acc -= D;
+    assert(near(acc, A));
+    assert(throws([&] { A + B; }));
+    assert(throws([&] { Matrix x = A; x += B; }));
+
+    // Shape shows up in error messages
+    try { multiply(A, A); assert(false); }
+    catch (const std::invalid_argument& e) {
+        assert(std::string(e.what()).find("2x3 and 2x3") != std::string::npos);
+    }
+
+    // Random: same seed gives same weights, values are not all equal
+    std::mt19937 rng1(42), rng2(42);
+    Matrix w1 = Matrix::random(4, 5, rng1), w2 = Matrix::random(4, 5, rng2);
+    assert(near(w1, w2));
+    assert(!near(w1(0, 0), w1(0, 1)));
+    Matrix w3 = Matrix::random(4, 5, rng1);  // rng moved on, so different
+    assert(!near(w1, w3));
 
     std::cout << "All tests passed.\n";
     return 0;

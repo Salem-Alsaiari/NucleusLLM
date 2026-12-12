@@ -6,6 +6,22 @@
 #include <limits>
 #include <cmath>
 #include <algorithm>
+#include <string>
+
+// "2x3" for error messages
+static std::string shape(const Matrix& M) {
+    return std::to_string(M.rows()) + "x" + std::to_string(M.cols());
+}
+
+static void require_same_shape(const Matrix& A, const Matrix& B,
+                               const char* op) {
+    if (A.rows() != B.rows() || A.cols() != B.cols()) {
+        throw std::invalid_argument(
+            std::string(op) + ": shapes must match, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
+}
 
 // Constructor
 Matrix::Matrix(std::size_t rows, std::size_t cols,
@@ -23,6 +39,51 @@ Matrix::Matrix(std::size_t rows, std::size_t cols,
     }
 
     data_.assign(rows * cols, initial_value);
+}
+
+Matrix::Matrix(std::initializer_list<std::initializer_list<double>> values)
+    : Matrix(values.size(), values.size() ? values.begin()->size() : 0) {
+
+    std::size_t i = 0;
+    for (const auto& row : values) {
+        if (row.size() != cols_) {
+            throw std::invalid_argument(
+                "All rows must have the same length: row 0 has " +
+                std::to_string(cols_) + ", row " + std::to_string(i) +
+                " has " + std::to_string(row.size()) + "."
+            );
+        }
+        std::copy(row.begin(), row.end(), data_.begin() + i * cols_);
+        i++;
+    }
+}
+
+Matrix Matrix::random(std::size_t rows, std::size_t cols,
+                      std::mt19937& rng, double stddev) {
+    Matrix result(rows, cols);
+    std::normal_distribution<double> dist(0.0, stddev);
+    for (double& x : result.data_) x = dist(rng);
+    return result;
+}
+
+Matrix& Matrix::operator+=(const Matrix& other) {
+    require_same_shape(*this, other, "operator+=");
+    for (std::size_t i = 0; i < data_.size(); i++) data_[i] += other.data_[i];
+    return *this;
+}
+
+Matrix& Matrix::operator-=(const Matrix& other) {
+    require_same_shape(*this, other, "operator-=");
+    for (std::size_t i = 0; i < data_.size(); i++) data_[i] -= other.data_[i];
+    return *this;
+}
+
+Matrix operator+(const Matrix& A, const Matrix& B) {
+    return add(A, B);
+}
+
+Matrix operator-(const Matrix& A, const Matrix& B) {
+    return subtract(A, B);
 }
 
 // Get dimensions
@@ -72,11 +133,7 @@ void Matrix::print() const {
 // Matrix addition
 Matrix add(const Matrix& A, const Matrix& B) {
 
-    if (A.rows() != B.rows() || A.cols() != B.cols()) {
-        throw std::invalid_argument(
-            "Matrix dimensions must match for addition."
-        );
-    }
+    require_same_shape(A, B, "add");
 
     Matrix result(A.rows(), A.cols());
 
@@ -91,11 +148,7 @@ Matrix add(const Matrix& A, const Matrix& B) {
 }
 
 Matrix hadamard(const Matrix& A, const Matrix& B) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) {
-        throw std::invalid_argument(
-            "Matrix dimensions must match for Hadamard multiplication."
-        );
-    }
+    require_same_shape(A, B, "hadamard");
 
     Matrix result(A.rows(), A.cols());
 
@@ -129,7 +182,8 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
 
     if (A.cols() != B.rows()) {
         throw std::invalid_argument(
-            "Incompatible dimensions for multiplication."
+            "multiply: A's columns must equal B's rows, got " +
+            shape(A) + " and " + shape(B) + "."
         );
     }
 
@@ -164,13 +218,15 @@ Matrix scale(const Matrix& A, double scalar) {
 double dot(const Matrix& A, const Matrix& B) {
     if (A.cols() != 1 || B.cols() != 1) {
         throw std::invalid_argument(
-            "Dot product requires column vectors."
+            "dot: requires column vectors (Nx1), got " +
+            shape(A) + " and " + shape(B) + "."
         );
     }
 
     if (A.rows() != B.rows()) {
         throw std::invalid_argument(
-            "Vectors must have the same length."
+            "dot: vectors must have the same length, got " +
+            shape(A) + " and " + shape(B) + "."
         );
     }
 
@@ -186,7 +242,8 @@ double dot(const Matrix& A, const Matrix& B) {
 Matrix softmax(const Matrix& A) {
     if (A.cols() != 1) {
         throw std::invalid_argument(
-            "Softmax requires a column vector."
+            "softmax: requires a column vector (Nx1), got " +
+            shape(A) + "."
         );
     }
 
@@ -227,11 +284,7 @@ Matrix relu(const Matrix& A) {
 }
 
 Matrix subtract(const Matrix& A, const Matrix& B) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) {
-        throw std::invalid_argument(
-            "Matrix dimensions must match for subtraction."
-        );
-    }
+    require_same_shape(A, B, "subtract");
 
     Matrix result(A.rows(), A.cols());
 
@@ -247,7 +300,8 @@ Matrix subtract(const Matrix& A, const Matrix& B) {
 Matrix add_bias(const Matrix& A, const Matrix& bias) {
     if (bias.rows() != 1 || bias.cols() != A.cols()) {
         throw std::invalid_argument(
-            "Bias must be a row vector matching the matrix columns."
+            "add_bias: bias must be 1x" + std::to_string(A.cols()) +
+            ", got " + shape(bias) + "."
         );
     }
 
