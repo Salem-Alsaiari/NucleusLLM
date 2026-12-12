@@ -95,6 +95,16 @@ int main() {
 
     std::cout << "\nDot product: " << result << '\n';
 
+    Matrix logits(3, 1);
+    logits(0, 0) = 2.0;
+    logits(1, 0) = 1.0;
+    logits(2, 0) = 0.0;
+
+    Matrix probabilities = softmax(logits);
+
+    std::cout << "\nSoftmax:\n";
+    probabilities.print();
+
 
     return 0;
 }

@@ -43,4 +43,6 @@ Matrix multiply(const Matrix& A, const Matrix& B);
 
 double dot(const Matrix& A, const Matrix& B);
 
+Matrix softmax(const Matrix& A);
+
 #endif

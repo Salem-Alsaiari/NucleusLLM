@@ -4,6 +4,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <limits>
+#include <cmath>
+#include <algorithm>
 
 // Constructor
 Matrix::Matrix(std::size_t rows, std::size_t cols,
@@ -176,6 +178,37 @@ double dot(const Matrix& A, const Matrix& B) {
 
     for (std::size_t i = 0; i < A.rows(); i++) {
         result += A(i, 0) * B(i, 0);
+    }
+
+    return result;
+}
+
+Matrix softmax(const Matrix& A) {
+    if (A.cols() != 1) {
+        throw std::invalid_argument(
+            "Softmax requires a column vector."
+        );
+    }
+
+    // Find the maximum value.
+    double max_value = A(0, 0);
+
+    for (std::size_t i = 1; i < A.rows(); i++) {
+        max_value = std::max(max_value, A(i, 0));
+    }
+
+    // Calculate exponentials and their sum.
+    Matrix result(A.rows(), 1);
+    double sum = 0.0;
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        result(i, 0) = std::exp(A(i, 0) - max_value);
+        sum += result(i, 0);
+    }
+
+    // Normalize into probabilities.
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        result(i, 0) /= sum;
     }
 
     return result;
