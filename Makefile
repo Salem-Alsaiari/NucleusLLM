@@ -6,7 +6,10 @@ TARGET = build/tinyllm.exe
 SRC = $(wildcard src/*.cpp)
 OBJ = $(patsubst src/%.cpp,build/%.o,$(SRC))
 
-.PHONY: all run clean
+TEST_TARGET = build/test_matrix.exe
+LIB_OBJ = $(filter-out build/main.o,$(OBJ))
+
+.PHONY: all run test clean
 
 all: $(TARGET)
 
@@ -19,6 +22,13 @@ build/%.o: src/%.cpp
 
 run: $(TARGET)
 	./$(TARGET)
+
+test: $(TEST_TARGET)
+	./$(TEST_TARGET)
+
+$(TEST_TARGET): tests/test_matrix.cpp $(LIB_OBJ)
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) $^ -o $@
 
 clean:
 	rm -rf build
