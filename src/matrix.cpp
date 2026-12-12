@@ -402,3 +402,26 @@ Matrix linear(
 
     return output;
 }
+
+Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids) {
+    if (ids.empty()) {
+        throw std::invalid_argument("embed: ids must not be empty.");
+    }
+
+    Matrix result(ids.size(), table.cols());
+
+    for (std::size_t k = 0; k < ids.size(); k++) {
+        if (ids[k] >= table.rows()) {
+            throw std::out_of_range(
+                "embed: id " + std::to_string(ids[k]) + " at position " +
+                std::to_string(k) + " is out of range for a " +
+                shape(table) + " table."
+            );
+        }
+        for (std::size_t j = 0; j < table.cols(); j++) {
+            result(k, j) = table(ids[k], j);
+        }
+    }
+
+    return result;
+}

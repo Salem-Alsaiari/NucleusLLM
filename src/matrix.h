@@ -80,6 +80,10 @@ Matrix subtract(const Matrix& A, const Matrix& B);
 
 Matrix add_bias(const Matrix& A, const Matrix& bias);
 
+// Embedding lookup: row k of the result is row ids[k] of the table.
+// table is vocab_size x embedding_dim.
+Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids);
+
 Matrix linear(
     const Matrix& input,
     const Matrix& weights,

@@ -125,6 +125,15 @@ int main() {
                         Matrix{{1, 2}});
     assert(near(lin, Matrix{{5, 9}, {11, 17}}));
 
+    // Embedding lookup picks rows in order, repeats allowed
+    Matrix table = Matrix{{0, 1}, {10, 11}, {20, 21}};
+    assert(near(embed(table, {2, 0, 2}), Matrix{{20, 21}, {0, 1}, {20, 21}}));
+    assert(throws([&] { embed(table, {3}); }));
+    assert(throws([&] { embed(table, {}); }));
+    // Position embeddings are just added
+    assert(near(embed(table, {1, 1}) + Matrix{{1, 2}, {3, 4}},
+                Matrix{{11, 13}, {13, 15}}));
+
     // Gradient checker self-test: d/dv1 of dot(v1, v2) is v2
     Matrix g = numerical_grad([&](const Matrix& x) { return dot(x, v2); }, v1);
     assert(near(g, v2, 1e-6));
