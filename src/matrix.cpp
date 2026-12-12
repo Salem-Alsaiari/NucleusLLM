@@ -307,6 +307,57 @@ Matrix relu(const Matrix& A) {
     return result;
 }
 
+Matrix gelu(const Matrix& A) {
+    // 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+    const double k = std::sqrt(2.0 / 3.14159265358979323846);
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            double x = A(i, j);
+            result(i, j) = 0.5 * x * (1.0 + std::tanh(k * (x + 0.044715 * x * x * x)));
+        }
+    }
+
+    return result;
+}
+
+Matrix layer_norm(const Matrix& A, const Matrix& gamma,
+                  const Matrix& beta, double eps) {
+    if (gamma.rows() != 1 || gamma.cols() != A.cols() ||
+        beta.rows() != 1 || beta.cols() != A.cols()) {
+        throw std::invalid_argument(
+            "layer_norm: gamma and beta must be 1x" + std::to_string(A.cols()) +
+            ", got " + shape(gamma) + " and " + shape(beta) + "."
+        );
+    }
+
+    Matrix result(A.rows(), A.cols());
+    const double n = static_cast<double>(A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        double mean = 0.0;
+        for (std::size_t j = 0; j < A.cols(); j++) mean += A(i, j);
+        mean /= n;
+
+        // Population variance (divide by n, not n - 1), as in GPT models.
+        double var = 0.0;
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            double d = A(i, j) - mean;
+            var += d * d;
+        }
+        var /= n;
+
+        // eps keeps this finite when every value in the row is equal.
+        double inv_std = 1.0 / std::sqrt(var + eps);
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = (A(i, j) - mean) * inv_std * gamma(0, j) + beta(0, j);
+        }
+    }
+
+    return result;
+}
+
 Matrix subtract(const Matrix& A, const Matrix& B) {
     require_same_shape(A, B, "subtract");
 

@@ -68,6 +68,14 @@ Matrix softmax_rows(const Matrix& A);
 
 Matrix relu(const Matrix& A);
 
+// GELU activation (tanh approximation, as in GPT-2), element-wise.
+Matrix gelu(const Matrix& A);
+
+// Normalizes each row to mean 0 and variance 1, then applies
+// gamma (scale) and beta (shift), both 1 x cols.
+Matrix layer_norm(const Matrix& A, const Matrix& gamma,
+                  const Matrix& beta, double eps = 1e-5);
+
 Matrix subtract(const Matrix& A, const Matrix& B);
 
 Matrix add_bias(const Matrix& A, const Matrix& bias);

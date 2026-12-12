@@ -93,6 +93,30 @@ int main() {
     assert(near(relu(Matrix{{-3, 2, -1}, {4, -5, 6}}),
                 Matrix{{0, 2, 0}, {4, 0, 6}}));
 
+    // GELU: known values, ~x for large x, ~0 for very negative x
+    Matrix ge = gelu(Matrix{{0, 1, -1, 10, -10}});
+    assert(near(ge(0, 0), 0.0));
+    assert(near(ge(0, 1), 0.8411919906082768, 1e-12));
+    assert(near(ge(0, 2), -0.15880800939172324, 1e-12));
+    assert(near(ge(0, 3), 10.0) && near(ge(0, 4), 0.0));
+
+    // Layer norm: each row ends with mean 0, variance ~1
+    Matrix ones = Matrix{{1, 1, 1}}, zeros = Matrix{{0, 0, 0}};
+    Matrix ln = layer_norm(Matrix{{1, 2, 3}, {10, 20, 60}}, ones, zeros);
+    for (std::size_t i = 0; i < 2; i++) {
+        double m = (ln(i, 0) + ln(i, 1) + ln(i, 2)) / 3;
+        double v = (ln(i, 0) * ln(i, 0) + ln(i, 1) * ln(i, 1) + ln(i, 2) * ln(i, 2)) / 3 - m * m;
+        assert(near(m, 0.0) && near(v, 1.0, 1e-4));
+    }
+    double s = 1.0 / std::sqrt(2.0 / 3 + 1e-5);
+    assert(near(ln, Matrix{{-s, 0, s}, {ln(1, 0), ln(1, 1), ln(1, 2)}}));
+    // gamma scales, beta shifts
+    Matrix ln2 = layer_norm(Matrix{{1, 2, 3}}, Matrix{{2, 2, 2}}, Matrix{{5, 5, 5}});
+    assert(near(ln2, Matrix{{5 - 2 * s, 5, 5 + 2 * s}}));
+    // A constant row gives beta, not NaN
+    assert(near(layer_norm(Matrix{{4, 4, 4}}, ones, Matrix{{1, 2, 3}}), Matrix{{1, 2, 3}}));
+    assert(throws([&] { layer_norm(A, Matrix{{1, 1}}, Matrix{{0, 0}}); }));
+
     // Bias and linear
     Matrix bias = Matrix{{10, 20, 30}};
     assert(near(add_bias(A, bias), Matrix{{11, 22, 33}, {14, 25, 36}}));
