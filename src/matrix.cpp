@@ -243,3 +243,21 @@ Matrix subtract(const Matrix& A, const Matrix& B) {
 
     return result;
 }
+
+Matrix add_bias(const Matrix& A, const Matrix& bias) {
+    if (bias.rows() != 1 || bias.cols() != A.cols()) {
+        throw std::invalid_argument(
+            "Bias must be a row vector matching the matrix columns."
+        );
+    }
+
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) + bias(0, j);
+        }
+    }
+
+    return result;
+}

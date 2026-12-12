@@ -138,6 +138,27 @@ int main() {
     std::cout << "\nA - B:\n";
     sub_result.print();
 
+    Matrix input(2, 3);
+
+    input(0, 0) = 1;
+    input(0, 1) = 2;
+    input(0, 2) = 3;
+
+    input(1, 0) = 4;
+    input(1, 1) = 5;
+    input(1, 2) = 6;
+
+    Matrix bias(1, 3);
+
+    bias(0, 0) = 10;
+    bias(0, 1) = 20;
+    bias(0, 2) = 30;
+
+    Matrix output = add_bias(input, bias);
+
+    std::cout << "\nBias addition:\n";
+    output.print();
+
     return 0;
 }
 

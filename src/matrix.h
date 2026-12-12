@@ -49,4 +49,6 @@ Matrix relu(const Matrix& A);
 
 Matrix subtract(const Matrix& A, const Matrix& B);
 
+Matrix add_bias(const Matrix& A, const Matrix& bias);
+
 #endif
