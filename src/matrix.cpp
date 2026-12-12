@@ -213,3 +213,15 @@ Matrix softmax(const Matrix& A) {
 
     return result;
 }
+
+Matrix relu(const Matrix& A) {
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = std::max(0.0, A(i, j));
+        }
+    }
+
+    return result;
+}

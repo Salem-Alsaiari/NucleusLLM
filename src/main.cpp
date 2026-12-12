@@ -105,6 +105,21 @@ int main() {
     std::cout << "\nSoftmax:\n";
     probabilities.print();
 
+    Matrix X(2, 3);
+
+    X(0, 0) = -3;
+    X(0, 1) = 2;
+    X(0, 2) = -1;
+
+    X(1, 0) = 4;
+    X(1, 1) = -5;
+    X(1, 2) = 6;
+
+    Matrix activated = relu(X);
+
+    std::cout << "\nReLU:\n";
+    activated.print();
+
 
     return 0;
 }

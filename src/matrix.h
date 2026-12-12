@@ -45,4 +45,6 @@ double dot(const Matrix& A, const Matrix& B);
 
 Matrix softmax(const Matrix& A);
 
+Matrix relu(const Matrix& A);
+
 #endif
