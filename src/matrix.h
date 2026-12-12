@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <vector>
 #include <iosfwd>
+#include <initializer_list>
+#include <random>
 
 class Matrix {
 private:
@@ -17,6 +19,14 @@ public:
     Matrix(std::size_t rows, std::size_t cols,
            double initial_value = 0.0);
 
+    // Build from rows of values: Matrix A = {{1, 2}, {3, 4}};
+    Matrix(std::initializer_list<std::initializer_list<double>> values);
+
+    // Random values from a normal distribution (mean 0).
+    // Pass the same seeded rng to get the same weights every run.
+    static Matrix random(std::size_t rows, std::size_t cols,
+                         std::mt19937& rng, double stddev = 0.02);
+
     // Get matrix dimensions
     std::size_t rows() const;
     std::size_t cols() const;
@@ -28,13 +38,56 @@ public:
 
     // Print matrix
     void print() const;
+
+    // In-place addition and subtraction
+    Matrix& operator+=(const Matrix& other);
+    Matrix& operator-=(const Matrix& other);
 };
+
+// Operators (same as add / subtract)
+Matrix operator+(const Matrix& A, const Matrix& B);
+Matrix operator-(const Matrix& A, const Matrix& B);
 
 // Matrix operations
 Matrix add(const Matrix& A, const Matrix& B);
 
+Matrix hadamard(const Matrix& A, const Matrix& B);
+
+Matrix scale(const Matrix& A, double scalar);
+
 Matrix transpose(const Matrix& A);
 
 Matrix multiply(const Matrix& A, const Matrix& B);
+
+double dot(const Matrix& A, const Matrix& B);
+
+Matrix softmax(const Matrix& A);
+
+// Softmax applied to each row separately; every row sums to 1.
+Matrix softmax_rows(const Matrix& A);
+
+Matrix relu(const Matrix& A);
+
+// GELU activation (tanh approximation, as in GPT-2), element-wise.
+Matrix gelu(const Matrix& A);
+
+// Normalizes each row to mean 0 and variance 1, then applies
+// gamma (scale) and beta (shift), both 1 x cols.
+Matrix layer_norm(const Matrix& A, const Matrix& gamma,
+                  const Matrix& beta, double eps = 1e-5);
+
+Matrix subtract(const Matrix& A, const Matrix& B);
+
+Matrix add_bias(const Matrix& A, const Matrix& bias);
+
+// Embedding lookup: row k of the result is row ids[k] of the table.
+// table is vocab_size x embedding_dim.
+Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids);
+
+Matrix linear(
+    const Matrix& input,
+    const Matrix& weights,
+    const Matrix& bias
+);
 
 #endif

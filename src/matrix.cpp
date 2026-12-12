@@ -4,6 +4,24 @@
 #include <iostream>
 #include <stdexcept>
 #include <limits>
+#include <cmath>
+#include <algorithm>
+#include <string>
+
+// "2x3" for error messages
+static std::string shape(const Matrix& M) {
+    return std::to_string(M.rows()) + "x" + std::to_string(M.cols());
+}
+
+static void require_same_shape(const Matrix& A, const Matrix& B,
+                               const char* op) {
+    if (A.rows() != B.rows() || A.cols() != B.cols()) {
+        throw std::invalid_argument(
+            std::string(op) + ": shapes must match, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
+}
 
 // Constructor
 Matrix::Matrix(std::size_t rows, std::size_t cols,
@@ -21,6 +39,51 @@ Matrix::Matrix(std::size_t rows, std::size_t cols,
     }
 
     data_.assign(rows * cols, initial_value);
+}
+
+Matrix::Matrix(std::initializer_list<std::initializer_list<double>> values)
+    : Matrix(values.size(), values.size() ? values.begin()->size() : 0) {
+
+    std::size_t i = 0;
+    for (const auto& row : values) {
+        if (row.size() != cols_) {
+            throw std::invalid_argument(
+                "All rows must have the same length: row 0 has " +
+                std::to_string(cols_) + ", row " + std::to_string(i) +
+                " has " + std::to_string(row.size()) + "."
+            );
+        }
+        std::copy(row.begin(), row.end(), data_.begin() + i * cols_);
+        i++;
+    }
+}
+
+Matrix Matrix::random(std::size_t rows, std::size_t cols,
+                      std::mt19937& rng, double stddev) {
+    Matrix result(rows, cols);
+    std::normal_distribution<double> dist(0.0, stddev);
+    for (double& x : result.data_) x = dist(rng);
+    return result;
+}
+
+Matrix& Matrix::operator+=(const Matrix& other) {
+    require_same_shape(*this, other, "operator+=");
+    for (std::size_t i = 0; i < data_.size(); i++) data_[i] += other.data_[i];
+    return *this;
+}
+
+Matrix& Matrix::operator-=(const Matrix& other) {
+    require_same_shape(*this, other, "operator-=");
+    for (std::size_t i = 0; i < data_.size(); i++) data_[i] -= other.data_[i];
+    return *this;
+}
+
+Matrix operator+(const Matrix& A, const Matrix& B) {
+    return add(A, B);
+}
+
+Matrix operator-(const Matrix& A, const Matrix& B) {
+    return subtract(A, B);
 }
 
 // Get dimensions
@@ -70,11 +133,7 @@ void Matrix::print() const {
 // Matrix addition
 Matrix add(const Matrix& A, const Matrix& B) {
 
-    if (A.rows() != B.rows() || A.cols() != B.cols()) {
-        throw std::invalid_argument(
-            "Matrix dimensions must match for addition."
-        );
-    }
+    require_same_shape(A, B, "add");
 
     Matrix result(A.rows(), A.cols());
 
@@ -87,6 +146,21 @@ Matrix add(const Matrix& A, const Matrix& B) {
 
     return result;
 }
+
+Matrix hadamard(const Matrix& A, const Matrix& B) {
+    require_same_shape(A, B, "hadamard");
+
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) * B(i, j);
+        }
+    }
+
+    return result;
+}
+
 
 // Matrix transpose
 Matrix transpose(const Matrix& A) {
@@ -108,7 +182,8 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
 
     if (A.cols() != B.rows()) {
         throw std::invalid_argument(
-            "Incompatible dimensions for multiplication."
+            "multiply: A's columns must equal B's rows, got " +
+            shape(A) + " and " + shape(B) + "."
         );
     }
 
@@ -122,6 +197,229 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
 
                 result(i, j) += A(i, k) * B(k, j);
             }
+        }
+    }
+
+    return result;
+}
+
+Matrix scale(const Matrix& A, double scalar) {
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) * scalar;
+        }
+    }
+
+    return result;
+}
+
+double dot(const Matrix& A, const Matrix& B) {
+    if (A.cols() != 1 || B.cols() != 1) {
+        throw std::invalid_argument(
+            "dot: requires column vectors (Nx1), got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
+
+    if (A.rows() != B.rows()) {
+        throw std::invalid_argument(
+            "dot: vectors must have the same length, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
+
+    double result = 0.0;
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        result += A(i, 0) * B(i, 0);
+    }
+
+    return result;
+}
+
+Matrix softmax(const Matrix& A) {
+    if (A.cols() != 1) {
+        throw std::invalid_argument(
+            "softmax: requires a column vector (Nx1), got " +
+            shape(A) + "."
+        );
+    }
+
+    // Find the maximum value.
+    double max_value = A(0, 0);
+
+    for (std::size_t i = 1; i < A.rows(); i++) {
+        max_value = std::max(max_value, A(i, 0));
+    }
+
+    // Calculate exponentials and their sum.
+    Matrix result(A.rows(), 1);
+    double sum = 0.0;
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        result(i, 0) = std::exp(A(i, 0) - max_value);
+        sum += result(i, 0);
+    }
+
+    // Normalize into probabilities.
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        result(i, 0) /= sum;
+    }
+
+    return result;
+}
+
+Matrix softmax_rows(const Matrix& A) {
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        // Subtract the row max so exp() can't overflow.
+        double max_value = A(i, 0);
+        for (std::size_t j = 1; j < A.cols(); j++) {
+            max_value = std::max(max_value, A(i, j));
+        }
+
+        double sum = 0.0;
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = std::exp(A(i, j) - max_value);
+            sum += result(i, j);
+        }
+
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) /= sum;
+        }
+    }
+
+    return result;
+}
+
+Matrix relu(const Matrix& A) {
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = std::max(0.0, A(i, j));
+        }
+    }
+
+    return result;
+}
+
+Matrix gelu(const Matrix& A) {
+    // 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+    const double k = std::sqrt(2.0 / 3.14159265358979323846);
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            double x = A(i, j);
+            result(i, j) = 0.5 * x * (1.0 + std::tanh(k * (x + 0.044715 * x * x * x)));
+        }
+    }
+
+    return result;
+}
+
+Matrix layer_norm(const Matrix& A, const Matrix& gamma,
+                  const Matrix& beta, double eps) {
+    if (gamma.rows() != 1 || gamma.cols() != A.cols() ||
+        beta.rows() != 1 || beta.cols() != A.cols()) {
+        throw std::invalid_argument(
+            "layer_norm: gamma and beta must be 1x" + std::to_string(A.cols()) +
+            ", got " + shape(gamma) + " and " + shape(beta) + "."
+        );
+    }
+
+    Matrix result(A.rows(), A.cols());
+    const double n = static_cast<double>(A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        double mean = 0.0;
+        for (std::size_t j = 0; j < A.cols(); j++) mean += A(i, j);
+        mean /= n;
+
+        // Population variance (divide by n, not n - 1), as in GPT models.
+        double var = 0.0;
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            double d = A(i, j) - mean;
+            var += d * d;
+        }
+        var /= n;
+
+        // eps keeps this finite when every value in the row is equal.
+        double inv_std = 1.0 / std::sqrt(var + eps);
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = (A(i, j) - mean) * inv_std * gamma(0, j) + beta(0, j);
+        }
+    }
+
+    return result;
+}
+
+Matrix subtract(const Matrix& A, const Matrix& B) {
+    require_same_shape(A, B, "subtract");
+
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) - B(i, j);
+        }
+    }
+
+    return result;
+}
+
+Matrix add_bias(const Matrix& A, const Matrix& bias) {
+    if (bias.rows() != 1 || bias.cols() != A.cols()) {
+        throw std::invalid_argument(
+            "add_bias: bias must be 1x" + std::to_string(A.cols()) +
+            ", got " + shape(bias) + "."
+        );
+    }
+
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) + bias(0, j);
+        }
+    }
+
+    return result;
+}
+
+Matrix linear(
+    const Matrix& input,
+    const Matrix& weights,
+    const Matrix& bias
+) {
+    Matrix weighted = multiply(input, weights);
+
+    Matrix output = add_bias(weighted, bias);
+
+    return output;
+}
+
+Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids) {
+    if (ids.empty()) {
+        throw std::invalid_argument("embed: ids must not be empty.");
+    }
+
+    Matrix result(ids.size(), table.cols());
+
+    for (std::size_t k = 0; k < ids.size(); k++) {
+        if (ids[k] >= table.rows()) {
+            throw std::out_of_range(
+                "embed: id " + std::to_string(ids[k]) + " at position " +
+                std::to_string(k) + " is out of range for a " +
+                shape(table) + " table."
+            );
+        }
+        for (std::size_t j = 0; j < table.cols(); j++) {
+            result(k, j) = table(ids[k], j);
         }
     }
 
