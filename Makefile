@@ -24,7 +24,8 @@ TARGET = $(BUILD)/tinyllm.exe
 SRC = $(wildcard src/*.cpp)
 OBJ = $(patsubst src/%.cpp,$(BUILD)/%.o,$(SRC))
 
-TEST_TARGET = $(BUILD)/test_matrix.exe
+TEST_SRC = $(wildcard tests/*.cpp)
+TEST_BINS = $(patsubst tests/%.cpp,$(BUILD)/%.exe,$(TEST_SRC))
 LIB_OBJ = $(filter-out $(BUILD)/main.o,$(OBJ))
 
 .PHONY: all run test release check clean
@@ -41,10 +42,11 @@ $(BUILD)/%.o: src/%.cpp
 run: $(TARGET)
 	./$(TARGET)
 
-test: $(TEST_TARGET)
-	$(RUN) ./$(TEST_TARGET)
+# Builds and runs every tests/*.cpp; stops at the first failing one.
+test: $(TEST_BINS)
+	for t in $(TEST_BINS); do $(RUN) ./$$t || exit 1; done
 
-$(TEST_TARGET): tests/test_matrix.cpp $(LIB_OBJ)
+$(BUILD)/%.exe: tests/%.cpp $(LIB_OBJ)
 	mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $< $(LIB_OBJ) -o $@
 
@@ -60,4 +62,4 @@ clean:
 	rm -rf build
 
 # Rebuild .o files when a header they include changes
--include $(OBJ:.o=.d) $(TEST_TARGET:.exe=.d)
+-include $(OBJ:.o=.d) $(TEST_BINS:.exe=.d)
