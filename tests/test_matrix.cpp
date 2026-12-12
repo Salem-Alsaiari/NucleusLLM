@@ -77,6 +77,18 @@ int main() {
     Matrix big = softmax(Matrix{{1000}, {1000}});
     assert(near(big(0, 0), 0.5) && near(big(1, 0), 0.5));
 
+    // Row-wise softmax: each row matches column softmax of that row
+    Matrix rows = softmax_rows(Matrix{{2, 1, 0}, {1000, 1000, 1000}, {-5, 0, 5}});
+    assert(near(transpose(Matrix{{rows(0, 0), rows(0, 1), rows(0, 2)}}),
+                softmax(Matrix{{2}, {1}, {0}})));
+    for (std::size_t i = 0; i < 3; i++)
+        assert(near(rows(i, 0) + rows(i, 1) + rows(i, 2), 1.0));
+    assert(near(rows(1, 0), 1.0 / 3));
+    assert(near(rows(2, 0), std::exp(-10.0) / (std::exp(-10.0) + std::exp(-5.0) + 1)));
+    // A huge negative entry (like an attention mask) gets ~0 probability
+    Matrix masked = softmax_rows(Matrix{{1, -1e9}});
+    assert(near(masked(0, 0), 1.0) && near(masked(0, 1), 0.0));
+
     // ReLU
     assert(near(relu(Matrix{{-3, 2, -1}, {4, -5, 6}}),
                 Matrix{{0, 2, 0}, {4, 0, 6}}));

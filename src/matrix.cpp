@@ -271,6 +271,30 @@ Matrix softmax(const Matrix& A) {
     return result;
 }
 
+Matrix softmax_rows(const Matrix& A) {
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        // Subtract the row max so exp() can't overflow.
+        double max_value = A(i, 0);
+        for (std::size_t j = 1; j < A.cols(); j++) {
+            max_value = std::max(max_value, A(i, j));
+        }
+
+        double sum = 0.0;
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = std::exp(A(i, j) - max_value);
+            sum += result(i, j);
+        }
+
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) /= sum;
+        }
+    }
+
+    return result;
+}
+
 Matrix relu(const Matrix& A) {
     Matrix result(A.rows(), A.cols());
 

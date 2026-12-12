@@ -63,6 +63,9 @@ double dot(const Matrix& A, const Matrix& B);
 
 Matrix softmax(const Matrix& A);
 
+// Softmax applied to each row separately; every row sums to 1.
+Matrix softmax_rows(const Matrix& A);
+
 Matrix relu(const Matrix& A);
 
 Matrix subtract(const Matrix& A, const Matrix& B);
