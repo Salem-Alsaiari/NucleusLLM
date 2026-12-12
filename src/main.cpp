@@ -121,5 +121,24 @@ int main() {
     activated.print();
 
 
+    Matrix sub_A(2, 2);
+    sub_A(0, 0) = 5;
+    sub_A(0, 1) = 8;
+    sub_A(1, 0) = 10;
+    sub_A(1, 1) = 12;
+
+    Matrix sub_B(2, 2);
+    sub_B(0, 0) = 2;
+    sub_B(0, 1) = 3;
+    sub_B(1, 0) = 4;
+    sub_B(1, 1) = 7;
+
+    Matrix sub_result = subtract(sub_A, sub_B);
+
+    std::cout << "\nA - B:\n";
+    sub_result.print();
+
     return 0;
 }
+
+

@@ -225,3 +225,21 @@ Matrix relu(const Matrix& A) {
 
     return result;
 }
+
+Matrix subtract(const Matrix& A, const Matrix& B) {
+    if (A.rows() != B.rows() || A.cols() != B.cols()) {
+        throw std::invalid_argument(
+            "Matrix dimensions must match for subtraction."
+        );
+    }
+
+    Matrix result(A.rows(), A.cols());
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(i, j) - B(i, j);
+        }
+    }
+
+    return result;
+}

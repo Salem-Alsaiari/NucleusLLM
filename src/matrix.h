@@ -47,4 +47,6 @@ Matrix softmax(const Matrix& A);
 
 Matrix relu(const Matrix& A);
 
+Matrix subtract(const Matrix& A, const Matrix& B);
+
 #endif
