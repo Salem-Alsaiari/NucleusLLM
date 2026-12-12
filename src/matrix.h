@@ -51,4 +51,10 @@ Matrix subtract(const Matrix& A, const Matrix& B);
 
 Matrix add_bias(const Matrix& A, const Matrix& bias);
 
+Matrix linear(
+    const Matrix& input,
+    const Matrix& weights,
+    const Matrix& bias
+);
+
 #endif

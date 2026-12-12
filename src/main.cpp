@@ -159,6 +159,34 @@ int main() {
     std::cout << "\nBias addition:\n";
     output.print();
 
+    Matrix linear_input(2, 2);
+
+    linear_input(0, 0) = 1;
+    linear_input(0, 1) = 2;
+    linear_input(1, 0) = 3;
+    linear_input(1, 1) = 4;
+
+    Matrix linear_weights(2, 2);
+
+    linear_weights(0, 0) = 2;
+    linear_weights(0, 1) = 1;
+    linear_weights(1, 0) = 1;
+    linear_weights(1, 1) = 3;
+
+    Matrix linear_bias(1, 2);
+
+    linear_bias(0, 0) = 1;
+    linear_bias(0, 1) = 2;
+
+    Matrix linear_output = linear(
+        linear_input,
+        linear_weights,
+        linear_bias
+    );
+
+    std::cout << "\nLinear layer:\n";
+    linear_output.print();
+
     return 0;
 }
 

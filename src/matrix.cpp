@@ -261,3 +261,15 @@ Matrix add_bias(const Matrix& A, const Matrix& bias) {
 
     return result;
 }
+
+Matrix linear(
+    const Matrix& input,
+    const Matrix& weights,
+    const Matrix& bias
+) {
+    Matrix weighted = multiply(input, weights);
+
+    Matrix output = add_bias(weighted, bias);
+
+    return output;
+}
