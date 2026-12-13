@@ -88,6 +88,12 @@ Matrix add_bias(const Matrix& A, const Matrix& bias);
 // table is vocab_size x embedding_dim.
 Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids);
 
+// Columns start .. start+count-1 of A.
+Matrix slice_cols(const Matrix& A, std::size_t start, std::size_t count);
+
+// Places matrices side by side; all must have the same number of rows.
+Matrix concat_cols(const std::vector<Matrix>& parts);
+
 Matrix linear(
     const Matrix& input,
     const Matrix& weights,

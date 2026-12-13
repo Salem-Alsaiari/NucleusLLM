@@ -65,6 +65,44 @@ int main() {
     // Mismatched Q/K widths are rejected
     assert(throws([&] { attention(X, Wq, Matrix::random(3, 4, rng), Wv); }));
 
+    // Multi-head: 5 tokens, d_model 4
+    Matrix X4 = Matrix::random(5, 4, rng, 1.0);
+    Matrix Q4 = Matrix::random(4, 4, rng, 1.0);
+    Matrix K4 = Matrix::random(4, 4, rng, 1.0);
+    Matrix V4 = Matrix::random(4, 4, rng, 1.0);
+    Matrix O4 = Matrix::random(4, 4, rng, 1.0);
+    Matrix I4 = Matrix{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+
+    // One head with Wo = I is exactly single-head attention
+    assert(near(multi_head_attention(X4, Q4, K4, V4, I4, 1),
+                attention(X4, Q4, K4, V4)));
+
+    // Two heads with Wo = I: each half equals single-head attention on that
+    // half of the weight columns
+    Matrix mh = multi_head_attention(X4, Q4, K4, V4, I4, 2);
+    for (std::size_t h = 0; h < 2; h++) {
+        Matrix expect = attention(X4, slice_cols(Q4, 2 * h, 2),
+                                  slice_cols(K4, 2 * h, 2), slice_cols(V4, 2 * h, 2));
+        assert(near(slice_cols(mh, 2 * h, 2), expect));
+    }
+
+    // Wo is applied after joining the heads
+    assert(near(multi_head_attention(X4, Q4, K4, V4, O4, 2), multiply(mh, O4)));
+
+    // Shape and causality
+    Matrix m1 = multi_head_attention(X4, Q4, K4, V4, O4, 4);
+    assert(m1.rows() == 5 && m1.cols() == 4);
+    Matrix X4b = X4;
+    for (std::size_t j = 0; j < 4; j++) X4b(4, j) -= 7.0;
+    Matrix m2 = multi_head_attention(X4b, Q4, K4, V4, O4, 4);
+    for (std::size_t i = 0; i < 4; i++)
+        for (std::size_t j = 0; j < 4; j++) assert(m2(i, j) == m1(i, j));
+
+    // Bad head counts and weight shapes are rejected
+    assert(throws([&] { multi_head_attention(X4, Q4, K4, V4, O4, 3); }));
+    assert(throws([&] { multi_head_attention(X4, Q4, K4, V4, O4, 0); }));
+    assert(throws([&] { multi_head_attention(X4, Q4, K4, Wv, O4, 2); }));
+
     std::cout << "All model tests passed.\n";
     return 0;
 }
