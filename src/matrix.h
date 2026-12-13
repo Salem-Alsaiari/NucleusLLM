@@ -66,6 +66,10 @@ Matrix softmax(const Matrix& A);
 // Softmax applied to each row separately; every row sums to 1.
 Matrix softmax_rows(const Matrix& A);
 
+// Sets every entry above the diagonal to -infinity, so after softmax_rows
+// row i only gives weight to columns 0..i. scores must be square.
+Matrix causal_mask(const Matrix& scores);
+
 Matrix relu(const Matrix& A);
 
 // GELU activation (tanh approximation, as in GPT-2), element-wise.

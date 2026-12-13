@@ -166,6 +166,6 @@ int main() {
     Matrix w3 = Matrix::random(4, 5, rng1);  // rng moved on, so different
     assert(!near(w1, w3));
 
-    std::cout << "All tests passed.\n";
+    std::cout << "All matrix tests passed.\n";
     return 0;
 }

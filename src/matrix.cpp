@@ -295,6 +295,24 @@ Matrix softmax_rows(const Matrix& A) {
     return result;
 }
 
+Matrix causal_mask(const Matrix& scores) {
+    if (scores.rows() != scores.cols()) {
+        throw std::invalid_argument(
+            "causal_mask: scores must be square, got " + shape(scores) + "."
+        );
+    }
+
+    Matrix result = scores;
+
+    for (std::size_t i = 0; i < result.rows(); i++) {
+        for (std::size_t j = i + 1; j < result.cols(); j++) {
+            result(i, j) = -std::numeric_limits<double>::infinity();
+        }
+    }
+
+    return result;
+}
+
 Matrix relu(const Matrix& A) {
     Matrix result(A.rows(), A.cols());
 
