@@ -134,6 +134,17 @@ int main() {
     assert(near(embed(table, {1, 1}) + Matrix{{1, 2}, {3, 4}},
                 Matrix{{11, 13}, {13, 15}}));
 
+    // Column slicing and joining
+    Matrix wide = Matrix{{1, 2, 3, 4}, {5, 6, 7, 8}};
+    assert(near(slice_cols(wide, 1, 2), Matrix{{2, 3}, {6, 7}}));
+    assert(near(slice_cols(wide, 3, 1), Matrix{{4}, {8}}));
+    assert(throws([&] { slice_cols(wide, 3, 2); }));
+    assert(throws([&] { slice_cols(wide, 0, 0); }));
+    assert(throws([&] { slice_cols(wide, 5, 1); }));
+    assert(near(concat_cols({slice_cols(wide, 0, 1), slice_cols(wide, 1, 3)}), wide));
+    assert(throws([&] { concat_cols({wide, Matrix{{1}}}); }));
+    assert(throws([&] { concat_cols({}); }));
+
     // Gradient checker self-test: d/dv1 of dot(v1, v2) is v2
     Matrix g = numerical_grad([&](const Matrix& x) { return dot(x, v2); }, v1);
     assert(near(g, v2, 1e-6));
@@ -166,6 +177,6 @@ int main() {
     Matrix w3 = Matrix::random(4, 5, rng1);  // rng moved on, so different
     assert(!near(w1, w3));
 
-    std::cout << "All tests passed.\n";
+    std::cout << "All matrix tests passed.\n";
     return 0;
 }

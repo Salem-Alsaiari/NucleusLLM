@@ -66,6 +66,10 @@ Matrix softmax(const Matrix& A);
 // Softmax applied to each row separately; every row sums to 1.
 Matrix softmax_rows(const Matrix& A);
 
+// Sets every entry above the diagonal to -infinity, so after softmax_rows
+// row i only gives weight to columns 0..i. scores must be square.
+Matrix causal_mask(const Matrix& scores);
+
 Matrix relu(const Matrix& A);
 
 // GELU activation (tanh approximation, as in GPT-2), element-wise.
@@ -83,6 +87,12 @@ Matrix add_bias(const Matrix& A, const Matrix& bias);
 // Embedding lookup: row k of the result is row ids[k] of the table.
 // table is vocab_size x embedding_dim.
 Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids);
+
+// Columns start .. start+count-1 of A.
+Matrix slice_cols(const Matrix& A, std::size_t start, std::size_t count);
+
+// Places matrices side by side; all must have the same number of rows.
+Matrix concat_cols(const std::vector<Matrix>& parts);
 
 Matrix linear(
     const Matrix& input,

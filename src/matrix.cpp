@@ -295,6 +295,24 @@ Matrix softmax_rows(const Matrix& A) {
     return result;
 }
 
+Matrix causal_mask(const Matrix& scores) {
+    if (scores.rows() != scores.cols()) {
+        throw std::invalid_argument(
+            "causal_mask: scores must be square, got " + shape(scores) + "."
+        );
+    }
+
+    Matrix result = scores;
+
+    for (std::size_t i = 0; i < result.rows(); i++) {
+        for (std::size_t j = i + 1; j < result.cols(); j++) {
+            result(i, j) = -std::numeric_limits<double>::infinity();
+        }
+    }
+
+    return result;
+}
+
 Matrix relu(const Matrix& A) {
     Matrix result(A.rows(), A.cols());
 
@@ -421,6 +439,57 @@ Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids) {
         for (std::size_t j = 0; j < table.cols(); j++) {
             result(k, j) = table(ids[k], j);
         }
+    }
+
+    return result;
+}
+
+Matrix slice_cols(const Matrix& A, std::size_t start, std::size_t count) {
+    if (count == 0 || start > A.cols() || count > A.cols() - start) {
+        throw std::out_of_range(
+            "slice_cols: columns " + std::to_string(start) + ".." +
+            std::to_string(start + count) + " (count " + std::to_string(count) +
+            ") do not fit in a " + shape(A) + " matrix."
+        );
+    }
+
+    Matrix result(A.rows(), count);
+
+    for (std::size_t i = 0; i < A.rows(); i++) {
+        for (std::size_t j = 0; j < count; j++) {
+            result(i, j) = A(i, start + j);
+        }
+    }
+
+    return result;
+}
+
+Matrix concat_cols(const std::vector<Matrix>& parts) {
+    if (parts.empty()) {
+        throw std::invalid_argument("concat_cols: needs at least one matrix.");
+    }
+
+    std::size_t total_cols = 0;
+    for (const Matrix& part : parts) {
+        if (part.rows() != parts[0].rows()) {
+            throw std::invalid_argument(
+                "concat_cols: all parts must have the same rows, got " +
+                shape(parts[0]) + " and " + shape(part) + "."
+            );
+        }
+        total_cols += part.cols();
+    }
+
+    Matrix result(parts[0].rows(), total_cols);
+
+    std::size_t offset = 0;
+    for (const Matrix& part : parts) {
+        for (std::size_t i = 0; i < part.rows(); i++) {
+            for (std::size_t j = 0; j < part.cols(); j++) {
+                result(i, offset + j) = part(i, j);
+            }
+        }
+        offset += part.cols();
     }
 
     return result;
