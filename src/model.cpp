@@ -172,3 +172,25 @@ Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids) {
 
     return multiply(x, model.W_out);
 }
+
+std::vector<Matrix*> parameters(GPT& model) {
+    std::vector<Matrix*> params = {&model.token_emb, &model.pos_emb};
+
+    for (TransformerBlock& b : model.blocks) {
+        for (Matrix* m : {&b.ln1_gamma, &b.ln1_beta, &b.Wq, &b.Wk, &b.Wv, &b.Wo,
+                          &b.ln2_gamma, &b.ln2_beta, &b.W1, &b.b1, &b.W2, &b.b2}) {
+            params.push_back(m);
+        }
+    }
+
+    params.push_back(&model.lnf_gamma);
+    params.push_back(&model.lnf_beta);
+    params.push_back(&model.W_out);
+    return params;
+}
+
+std::vector<const Matrix*> parameters(const GPT& model) {
+    // Same list; the const_cast is safe because we only hand out const pointers.
+    std::vector<Matrix*> params = parameters(const_cast<GPT&>(model));
+    return std::vector<const Matrix*>(params.begin(), params.end());
+}

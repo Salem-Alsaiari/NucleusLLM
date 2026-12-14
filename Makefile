@@ -1,11 +1,14 @@
 
 CXX = g++
 BASEFLAGS = -std=c++20 -Wall -Wextra -Isrc -MMD -MP
+# Bake g++'s runtime into each .exe so an older libstdc++-6.dll earlier on
+# PATH (e.g. Git for Windows' mingw64) can't be picked up at run time.
+GCC_STATIC = -static-libstdc++ -static-libgcc
 
 # Build mode: debug (default), release, or check. Each gets its own folder.
 MODE ?= debug
 ifeq ($(MODE),release)
-    CXXFLAGS = $(BASEFLAGS) -O2 -DNDEBUG
+    CXXFLAGS = $(BASEFLAGS) -O2 -DNDEBUG $(GCC_STATIC)
 else ifeq ($(MODE),check)
     # MinGW g++ has no sanitizer runtime, so check mode uses MSYS2 CLANG64's clang++.
     CLANG_BIN ?= /c/msys64/clang64/bin
@@ -16,7 +19,7 @@ else ifeq ($(MODE),check)
     # The sanitizer runtime DLLs live next to clang++.
     RUN = PATH="$(CLANG_BIN):$$PATH"
 else
-    CXXFLAGS = $(BASEFLAGS) -O0 -g
+    CXXFLAGS = $(BASEFLAGS) -O0 -g $(GCC_STATIC)
 endif
 
 BUILD = build/$(MODE)

@@ -83,4 +83,10 @@ struct GPT {
 // row i scores every possible token to come after ids[0..i].
 Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids);
 
+// Every weight matrix of the model, in a fixed order. Two models with the
+// same config list matching matrices at the same index, so a model, its
+// gradients and optimizer state can be walked side by side.
+std::vector<Matrix*> parameters(GPT& model);
+std::vector<const Matrix*> parameters(const GPT& model);
+
 #endif
