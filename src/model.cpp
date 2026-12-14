@@ -69,3 +69,50 @@ Matrix multi_head_attention(const Matrix& X, const Matrix& Wq,
 
     return multiply(concat_cols(heads), Wo);
 }
+
+TransformerBlock::TransformerBlock(std::size_t d_model)
+    : ln1_gamma(1, d_model, 1.0), ln1_beta(1, d_model),
+      Wq(d_model, d_model), Wk(d_model, d_model),
+      Wv(d_model, d_model), Wo(d_model, d_model),
+      ln2_gamma(1, d_model, 1.0), ln2_beta(1, d_model),
+      W1(d_model, 4 * d_model), b1(1, 4 * d_model),
+      W2(4 * d_model, d_model), b2(1, d_model) {}
+
+TransformerBlock TransformerBlock::random(std::size_t d_model,
+                                          std::mt19937& rng, double stddev) {
+    TransformerBlock block(d_model);
+    block.Wq = Matrix::random(d_model, d_model, rng, stddev);
+    block.Wk = Matrix::random(d_model, d_model, rng, stddev);
+    block.Wv = Matrix::random(d_model, d_model, rng, stddev);
+    block.Wo = Matrix::random(d_model, d_model, rng, stddev);
+    block.W1 = Matrix::random(d_model, 4 * d_model, rng, stddev);
+    block.W2 = Matrix::random(4 * d_model, d_model, rng, stddev);
+    return block;
+}
+
+std::size_t TransformerBlock::d_model() const {
+    return Wq.rows();
+}
+
+Matrix feed_forward(const Matrix& x, const Matrix& W1, const Matrix& b1,
+                    const Matrix& W2, const Matrix& b2) {
+    return linear(gelu(linear(x, W1, b1)), W2, b2);
+}
+
+Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
+                         std::size_t num_heads) {
+    if (x.cols() != block.d_model()) {
+        throw std::invalid_argument(
+            "transformer_block: input has " + std::to_string(x.cols()) +
+            " columns but the block expects d_model " +
+            std::to_string(block.d_model()) + "."
+        );
+    }
+
+    Matrix h = x + multi_head_attention(
+        layer_norm(x, block.ln1_gamma, block.ln1_beta),
+        block.Wq, block.Wk, block.Wv, block.Wo, num_heads);
+
+    return h + feed_forward(layer_norm(h, block.ln2_gamma, block.ln2_beta),
+                            block.W1, block.b1, block.W2, block.b2);
+}

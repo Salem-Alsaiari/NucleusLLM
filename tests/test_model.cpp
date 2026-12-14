@@ -103,6 +103,40 @@ int main() {
     assert(throws([&] { multi_head_attention(X4, Q4, K4, V4, O4, 0); }));
     assert(throws([&] { multi_head_attention(X4, Q4, K4, Wv, O4, 2); }));
 
+    // Feed-forward is linear -> gelu -> linear
+    Matrix W1 = Matrix::random(4, 16, rng, 1.0), b1 = Matrix::random(1, 16, rng, 1.0);
+    Matrix W2 = Matrix::random(16, 4, rng, 1.0), b2 = Matrix::random(1, 4, rng, 1.0);
+    assert(near(feed_forward(X4, W1, b1, W2, b2),
+                linear(gelu(linear(X4, W1, b1)), W2, b2)));
+
+    // Block with all-zero weights changes nothing: both added terms are 0
+    TransformerBlock zero_block(4);
+    assert(near(transformer_block(X4, zero_block, 2), X4));
+
+    // Random block: hand-assembled steps match, shape is kept
+    TransformerBlock block = TransformerBlock::random(4, rng, 0.5);
+    assert(block.d_model() == 4 && block.W1.cols() == 16 && block.W2.rows() == 16);
+    Matrix tb = transformer_block(X4, block, 2);
+    Matrix h1 = X4 + multi_head_attention(layer_norm(X4, block.ln1_gamma, block.ln1_beta),
+                                          block.Wq, block.Wk, block.Wv, block.Wo, 2);
+    Matrix h2 = h1 + feed_forward(layer_norm(h1, block.ln2_gamma, block.ln2_beta),
+                                  block.W1, block.b1, block.W2, block.b2);
+    assert(near(tb, h2));
+    assert(tb.rows() == 5 && tb.cols() == 4);
+
+    // Same seed gives the same block
+    std::mt19937 ra(7), rb(7);
+    assert(near(TransformerBlock::random(4, ra).Wq, TransformerBlock::random(4, rb).Wq));
+
+    // Causality survives the whole block
+    Matrix tb2 = transformer_block(X4b, block, 2);
+    for (std::size_t i = 0; i < 4; i++)
+        for (std::size_t j = 0; j < 4; j++) assert(tb2(i, j) == tb(i, j));
+
+    // Wrong input width or head count is rejected
+    assert(throws([&] { transformer_block(X, block, 2); }));
+    assert(throws([&] { transformer_block(X4, block, 3); }));
+
     std::cout << "All model tests passed.\n";
     return 0;
 }
