@@ -134,6 +134,14 @@ int main() {
     assert(near(embed(table, {1, 1}) + Matrix{{1, 2}, {3, 4}},
                 Matrix{{11, 13}, {13, 15}}));
 
+    // Row slicing
+    Matrix tall = Matrix{{1, 2}, {3, 4}, {5, 6}};
+    assert(near(slice_rows(tall, 1, 2), Matrix{{3, 4}, {5, 6}}));
+    assert(near(slice_rows(tall, 0, 1), Matrix{{1, 2}}));
+    assert(throws([&] { slice_rows(tall, 2, 2); }));
+    assert(throws([&] { slice_rows(tall, 0, 0); }));
+    assert(throws([&] { slice_rows(tall, 4, 1); }));
+
     // Column slicing and joining
     Matrix wide = Matrix{{1, 2, 3, 4}, {5, 6, 7, 8}};
     assert(near(slice_cols(wide, 1, 2), Matrix{{2, 3}, {6, 7}}));

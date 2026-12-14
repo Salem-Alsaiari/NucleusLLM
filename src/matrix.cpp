@@ -444,6 +444,26 @@ Matrix embed(const Matrix& table, const std::vector<std::size_t>& ids) {
     return result;
 }
 
+Matrix slice_rows(const Matrix& A, std::size_t start, std::size_t count) {
+    if (count == 0 || start > A.rows() || count > A.rows() - start) {
+        throw std::out_of_range(
+            "slice_rows: rows " + std::to_string(start) + ".." +
+            std::to_string(start + count) + " (count " + std::to_string(count) +
+            ") do not fit in a " + shape(A) + " matrix."
+        );
+    }
+
+    Matrix result(count, A.cols());
+
+    for (std::size_t i = 0; i < count; i++) {
+        for (std::size_t j = 0; j < A.cols(); j++) {
+            result(i, j) = A(start + i, j);
+        }
+    }
+
+    return result;
+}
+
 Matrix slice_cols(const Matrix& A, std::size_t start, std::size_t count) {
     if (count == 0 || start > A.cols() || count > A.cols() - start) {
         throw std::out_of_range(

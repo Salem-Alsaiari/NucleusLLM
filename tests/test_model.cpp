@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "model.h"
+#include "tokenizer.h"
 
 static bool near(double a, double b, double tol = 1e-9) {
     return std::abs(a - b) < tol;
@@ -136,6 +137,52 @@ int main() {
     // Wrong input width or head count is rejected
     assert(throws([&] { transformer_block(X, block, 2); }));
     assert(throws([&] { transformer_block(X4, block, 3); }));
+
+    // ---- Full GPT forward pass ----
+    GPTConfig cfg{6, 4, 2, 2, 8};  // vocab 6, d_model 4, 2 heads, 2 layers, 8 positions
+
+    // Bad configs are rejected
+    assert(throws([&] { GPT(GPTConfig{6, 4, 3, 2, 8}); }));
+    assert(throws([&] { GPT(GPTConfig{6, 4, 2, 0, 8}); }));
+
+    // Shape: tokens x vocab_size
+    GPT gpt = GPT::random(cfg, rng, 0.5);
+    assert(gpt.blocks.size() == 2);
+    std::vector<std::size_t> ids = {1, 5, 0, 3};
+    Matrix logits = gpt_forward(gpt, ids);
+    assert(logits.rows() == 4 && logits.cols() == 6);
+
+    // Hand-assembled forward pass matches
+    Matrix hx = embed(gpt.token_emb, ids) + slice_rows(gpt.pos_emb, 0, 4);
+    for (const TransformerBlock& b : gpt.blocks) hx = transformer_block(hx, b, 2);
+    assert(near(logits, multiply(layer_norm(hx, gpt.lnf_gamma, gpt.lnf_beta), gpt.W_out)));
+
+    // With zero blocks the model is embed -> layer norm -> W_out
+    GPT plain = gpt;
+    for (TransformerBlock& b : plain.blocks) b = TransformerBlock(4);
+    Matrix pe = embed(plain.token_emb, ids) + slice_rows(plain.pos_emb, 0, 4);
+    assert(near(gpt_forward(plain, ids),
+                multiply(layer_norm(pe, plain.lnf_gamma, plain.lnf_beta), plain.W_out)));
+
+    // Causality through the whole model
+    Matrix logits2 = gpt_forward(gpt, {1, 5, 0, 4});
+    for (std::size_t i = 0; i < 3; i++)
+        for (std::size_t j = 0; j < 6; j++) assert(logits2(i, j) == logits(i, j));
+
+    // Too many tokens, no tokens, or an id outside the vocab are rejected
+    assert(throws([&] { gpt_forward(gpt, std::vector<std::size_t>(9, 0)); }));
+    assert(throws([&] { gpt_forward(gpt, {}); }));
+    assert(throws([&] { gpt_forward(gpt, {6}); }));
+
+    // End to end: text -> ids -> logits -> next-character probabilities
+    CharTokenizer tok("hello world");
+    GPTConfig tcfg{tok.vocab_size(), 8, 2, 1, 16};
+    GPT tgpt = GPT::random(tcfg, rng);
+    Matrix tl = gpt_forward(tgpt, tok.encode("hello"));
+    Matrix next = softmax(transpose(slice_rows(tl, tl.rows() - 1, 1)));
+    double total = 0.0;
+    for (std::size_t i = 0; i < next.rows(); i++) total += next(i, 0);
+    assert(next.rows() == tok.vocab_size() && near(total, 1.0));
 
     std::cout << "All model tests passed.\n";
     return 0;
