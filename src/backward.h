@@ -70,4 +70,16 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
                                                  std::size_t num_heads,
                                                  const Matrix& dy);
 
+// logits = gpt_forward(model, ids). Returns every weight's gradient in a
+// GPT with the same shapes (grads.W_out is dLoss/dW_out, and so on).
+GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
+                 const Matrix& dlogits);
+
+// One training step's worth of math: forward, cross-entropy against
+// targets (the next token for each position), and all gradients.
+struct LossAndGrads { double loss; GPT grads; };
+LossAndGrads gpt_loss_and_grads(const GPT& model,
+                                const std::vector<std::size_t>& ids,
+                                const std::vector<std::size_t>& targets);
+
 #endif

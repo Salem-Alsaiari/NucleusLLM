@@ -394,3 +394,64 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
 
     return {dh + n1.dx, grads};
 }
+
+GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
+                 const Matrix& dlogits) {
+    const GPTConfig& cfg = model.config;
+    if (dlogits.rows() != ids.size() || dlogits.cols() != cfg.vocab_size) {
+        throw std::invalid_argument(
+            "gpt_backward: dlogits must be " + std::to_string(ids.size()) + "x" +
+            std::to_string(cfg.vocab_size) + ", got " + shape(dlogits) + "."
+        );
+    }
+
+    // Recompute the forward pass, keeping each block's input.
+    // (gpt_forward checks the ids and sequence length.)
+    std::vector<Matrix> block_inputs;
+    block_inputs.reserve(model.blocks.size());
+    Matrix x = embed(model.token_emb, ids) + slice_rows(model.pos_emb, 0, ids.size());
+    for (const TransformerBlock& block : model.blocks) {
+        block_inputs.push_back(x);
+        x = transformer_block(x, block, cfg.num_heads);
+    }
+    Matrix xf = layer_norm(x, model.lnf_gamma, model.lnf_beta);
+
+    GPT grads(cfg);
+
+    // logits = xf W_out
+    MultiplyGrads out = multiply_backward(xf, model.W_out, dlogits);
+    grads.W_out = out.dB;
+
+    LayerNormGrads lnf = layer_norm_backward(x, model.lnf_gamma, out.dA);
+    grads.lnf_gamma = lnf.dgamma;
+    grads.lnf_beta = lnf.dbeta;
+    Matrix dx = lnf.dx;
+
+    // Blocks in reverse order, each passing its dx to the one before.
+    for (std::size_t l = model.blocks.size(); l-- > 0;) {
+        TransformerBlockGrads bg = transformer_block_backward(
+            block_inputs[l], model.blocks[l], cfg.num_heads, dx);
+        grads.blocks[l] = bg.dblock;
+        dx = bg.dx;
+    }
+
+    // x = embed(token_emb, ids) + first rows of pos_emb.
+    // Positions past the sequence weren't used, so their gradient stays 0.
+    grads.token_emb = embed_backward(dx, ids, cfg.vocab_size);
+    grads.pos_emb = Matrix(cfg.max_seq_len, cfg.d_model);
+    for (std::size_t i = 0; i < dx.rows(); i++) {
+        for (std::size_t j = 0; j < dx.cols(); j++) {
+            grads.pos_emb(i, j) = dx(i, j);
+        }
+    }
+
+    return grads;
+}
+
+LossAndGrads gpt_loss_and_grads(const GPT& model,
+                                const std::vector<std::size_t>& ids,
+                                const std::vector<std::size_t>& targets) {
+    Matrix logits = gpt_forward(model, ids);
+    double loss = cross_entropy(logits, targets);
+    return {loss, gpt_backward(model, ids, cross_entropy_backward(logits, targets))};
+}

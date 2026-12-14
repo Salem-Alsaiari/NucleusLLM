@@ -196,6 +196,56 @@ int main() {
     }
     assert(throws([&] { transformer_block_backward(tX, tblock, 2, Matrix(5, 3)); }));
 
+    // ---- full model ----
+    GPTConfig gcfg{5, 4, 2, 2, 6};  // vocab 5, d_model 4, 2 heads, 2 layers, 6 positions
+    GPT gpt = GPT::random(gcfg, rng, 0.5);
+    gpt.lnf_gamma = Matrix::random(1, 4, rng, 1.0);
+    gpt.lnf_beta = Matrix::random(1, 4, rng, 1.0);
+    for (TransformerBlock& b : gpt.blocks) {
+        b.ln1_gamma = Matrix::random(1, 4, rng, 1.0);
+        b.ln2_beta = Matrix::random(1, 4, rng, 1.0);
+        b.b1 = Matrix::random(1, 16, rng, 0.5);
+    }
+
+    std::vector<std::size_t> gids = {3, 1, 4, 1};       // 4 of 6 positions used
+    std::vector<std::size_t> gtargets = {1, 4, 1, 0};
+    LossAndGrads lg2 = gpt_loss_and_grads(gpt, gids, gtargets);
+    assert(near(lg2.loss, cross_entropy(gpt_forward(gpt, gids), gtargets)));
+    const GPT& G = lg2.grads;
+
+    auto model_loss = [&](const GPT& m) {
+        return cross_entropy(gpt_forward(m, gids), gtargets);
+    };
+    Matrix GPT::* top_fields[] = {&GPT::token_emb, &GPT::pos_emb, &GPT::lnf_gamma,
+                                  &GPT::lnf_beta, &GPT::W_out};
+    for (Matrix GPT::* field : top_fields) {
+        auto loss = [&](const Matrix& M) { GPT m = gpt; m.*field = M; return model_loss(m); };
+        assert(near(G.*field, numerical_grad(loss, gpt.*field), tol));
+    }
+    for (std::size_t l = 0; l < gpt.blocks.size(); l++) {
+        for (Matrix TransformerBlock::* field : fields) {
+            auto loss = [&](const Matrix& M) {
+                GPT m = gpt;
+                m.blocks[l].*field = M;
+                return model_loss(m);
+            };
+            assert(near(G.blocks[l].*field, numerical_grad(loss, gpt.blocks[l].*field), tol));
+        }
+    }
+    // Unused positions and tokens get exactly zero gradient
+    for (std::size_t j = 0; j < 4; j++) {
+        assert(G.pos_emb(4, j) == 0.0 && G.pos_emb(5, j) == 0.0);
+        assert(G.token_emb(2, j) == 0.0);  // token 2 never appears
+    }
+    assert(throws([&] { gpt_backward(gpt, gids, Matrix(4, 3)); }));
+    assert(throws([&] { gpt_loss_and_grads(gpt, gids, {1, 2}); }));
+
+    // One small gradient step downhill lowers the loss
+    GPT stepped = gpt;
+    stepped.W_out -= scale(G.W_out, 0.1);
+    stepped.token_emb -= scale(G.token_emb, 0.1);
+    assert(model_loss(stepped) < lg2.loss);
+
     std::cout << "All backward tests passed.\n";
     return 0;
 }
