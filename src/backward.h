@@ -1,0 +1,46 @@
+#ifndef BACKWARD_H
+#define BACKWARD_H
+
+// Loss and backward passes (gradients) for training.
+// Convention: dy is dLoss/d(output) of the forward function; each backward
+// returns dLoss/d(each input), same shapes as those inputs.
+
+#include <cstddef>
+#include <vector>
+
+#include "matrix.h"
+
+// Mean cross-entropy: average over rows of -log(softmax(logits row)[target]).
+// logits is tokens x vocab_size, one target id per row.
+double cross_entropy(const Matrix& logits, const std::vector<std::size_t>& targets);
+
+// dLoss/dlogits of cross_entropy: (softmax_rows(logits) - one_hot) / rows.
+Matrix cross_entropy_backward(const Matrix& logits,
+                              const std::vector<std::size_t>& targets);
+
+// C = A * B
+struct MultiplyGrads { Matrix dA, dB; };
+MultiplyGrads multiply_backward(const Matrix& A, const Matrix& B, const Matrix& dy);
+
+// Column sums: 1 x cols. The gradient of a bias added to every row.
+Matrix sum_rows(const Matrix& A);
+
+// y = input * weights + bias
+struct LinearGrads { Matrix dinput, dweights, dbias; };
+LinearGrads linear_backward(const Matrix& input, const Matrix& weights,
+                            const Matrix& dy);
+
+// y = gelu(x); x is the forward input.
+Matrix gelu_backward(const Matrix& x, const Matrix& dy);
+
+// y = layer_norm(x, gamma, beta, eps)
+struct LayerNormGrads { Matrix dx, dgamma, dbeta; };
+LayerNormGrads layer_norm_backward(const Matrix& x, const Matrix& gamma,
+                                   const Matrix& dy, double eps = 1e-5);
+
+// y = embed(table, ids). Returns d(table): vocab_size x d_model; a token
+// that appears several times gets the sum of its rows' gradients.
+Matrix embed_backward(const Matrix& dy, const std::vector<std::size_t>& ids,
+                      std::size_t vocab_size);
+
+#endif
