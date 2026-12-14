@@ -116,3 +116,59 @@ Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
     return h + feed_forward(layer_norm(h, block.ln2_gamma, block.ln2_beta),
                             block.W1, block.b1, block.W2, block.b2);
 }
+
+static const GPTConfig& validated(const GPTConfig& config) {
+    if (config.vocab_size == 0 || config.d_model == 0 ||
+        config.num_heads == 0 || config.num_layers == 0 ||
+        config.max_seq_len == 0) {
+        throw std::invalid_argument("GPTConfig: every size must be positive.");
+    }
+    if (config.d_model % config.num_heads != 0) {
+        throw std::invalid_argument(
+            "GPTConfig: d_model " + std::to_string(config.d_model) +
+            " must divide evenly by num_heads " +
+            std::to_string(config.num_heads) + "."
+        );
+    }
+    return config;
+}
+
+GPT::GPT(const GPTConfig& cfg)
+    : config(validated(cfg)),
+      token_emb(cfg.vocab_size, cfg.d_model),
+      pos_emb(cfg.max_seq_len, cfg.d_model),
+      blocks(cfg.num_layers, TransformerBlock(cfg.d_model)),
+      lnf_gamma(1, cfg.d_model, 1.0), lnf_beta(1, cfg.d_model),
+      W_out(cfg.d_model, cfg.vocab_size) {}
+
+GPT GPT::random(const GPTConfig& config, std::mt19937& rng, double stddev) {
+    GPT model(config);
+    model.token_emb = Matrix::random(config.vocab_size, config.d_model, rng, stddev);
+    model.pos_emb = Matrix::random(config.max_seq_len, config.d_model, rng, stddev);
+    for (TransformerBlock& block : model.blocks) {
+        block = TransformerBlock::random(config.d_model, rng, stddev);
+    }
+    model.W_out = Matrix::random(config.d_model, config.vocab_size, rng, stddev);
+    return model;
+}
+
+Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids) {
+    if (ids.empty() || ids.size() > model.config.max_seq_len) {
+        throw std::invalid_argument(
+            "gpt_forward: need 1.." + std::to_string(model.config.max_seq_len) +
+            " tokens, got " + std::to_string(ids.size()) + "."
+        );
+    }
+
+    // embed() rejects ids outside the vocabulary.
+    Matrix x = embed(model.token_emb, ids) +
+               slice_rows(model.pos_emb, 0, ids.size());
+
+    for (const TransformerBlock& block : model.blocks) {
+        x = transformer_block(x, block, model.config.num_heads);
+    }
+
+    x = layer_norm(x, model.lnf_gamma, model.lnf_beta);
+
+    return multiply(x, model.W_out);
+}

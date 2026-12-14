@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <random>
+#include <vector>
 
 // Single-head causal self-attention.
 //   X:  tokens x d_model
@@ -51,5 +52,35 @@ Matrix feed_forward(const Matrix& x, const Matrix& W1, const Matrix& b1,
 // x is tokens x d_model; returns the same shape.
 Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
                          std::size_t num_heads);
+
+// Size of a GPT model.
+struct GPTConfig {
+    std::size_t vocab_size;
+    std::size_t d_model;
+    std::size_t num_heads;     // must divide d_model
+    std::size_t num_layers;
+    std::size_t max_seq_len;   // longest input the position table covers
+};
+
+// All weights of a GPT model.
+struct GPT {
+    GPTConfig config;
+    Matrix token_emb;                       // vocab_size x d_model
+    Matrix pos_emb;                         // max_seq_len x d_model
+    std::vector<TransformerBlock> blocks;   // num_layers of them
+    Matrix lnf_gamma, lnf_beta;             // 1 x d_model, final layer norm
+    Matrix W_out;                           // d_model x vocab_size
+
+    // Checks the config. Layer norms are "no change"; everything else is 0.
+    explicit GPT(const GPTConfig& config);
+
+    // Same, but embeddings, block weights and W_out are random.
+    static GPT random(const GPTConfig& config, std::mt19937& rng,
+                      double stddev = 0.02);
+};
+
+// Runs the model on token ids. Returns logits: tokens x vocab_size, where
+// row i scores every possible token to come after ids[0..i].
+Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids);
 
 #endif
