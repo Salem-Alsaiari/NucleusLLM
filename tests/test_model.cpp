@@ -184,6 +184,26 @@ int main() {
     for (std::size_t i = 0; i < next.rows(); i++) total += next(i, 0);
     assert(next.rows() == tok.vocab_size() && near(total, 1.0));
 
+    // ---- generate ----
+    GPT small = GPT::random(GPTConfig{6, 8, 2, 1, 4}, rng, 0.5);
+    std::mt19937 g1(3), g2(3);
+    std::vector<std::size_t> out1 = generate(small, {2, 5}, 10, g1);
+    assert(out1.size() == 12 && out1[0] == 2 && out1[1] == 5);  // prompt kept
+    for (std::size_t id : out1) assert(id < 6);
+    assert(out1 == generate(small, {2, 5}, 10, g2));            // same seed, same text
+    // Temperature 0 picks the top logit every step
+    std::vector<std::size_t> greedy = generate(small, {1}, 6, g1, 0.0);
+    for (std::size_t k = 1; k < greedy.size(); k++) {
+        std::size_t s = k > 4 ? k - 4 : 0;
+        std::vector<std::size_t> ctx(greedy.begin() + s, greedy.begin() + k);
+        Matrix lg = gpt_forward(small, ctx);
+        for (std::size_t j = 0; j < 6; j++) assert(lg(lg.rows() - 1, j) <= lg(lg.rows() - 1, greedy[k]));
+    }
+    // Longer than max_seq_len works (only the last 4 tokens are used)
+    assert(generate(small, {0, 1, 2, 3, 4}, 3, g1).size() == 8);
+    assert(throws([&] { generate(small, {}, 3, g1); }));
+    assert(throws([&] { generate(small, {0}, 3, g1, -1.0); }));
+
     std::cout << "All model tests passed.\n";
     return 0;
 }

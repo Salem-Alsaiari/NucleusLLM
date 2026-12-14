@@ -89,4 +89,13 @@ Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids);
 std::vector<Matrix*> parameters(GPT& model);
 std::vector<const Matrix*> parameters(const GPT& model);
 
+// Continues prompt (token ids, at least one) by num_tokens sampled tokens and
+// returns prompt + new tokens. Each step feeds the last max_seq_len tokens
+// to the model and samples from softmax(logits / temperature) of the last
+// row. temperature 0 always takes the most likely token; lower values are
+// safer and more repetitive, higher values more varied.
+std::vector<std::size_t> generate(const GPT& model, std::vector<std::size_t> prompt,
+                                  std::size_t num_tokens, std::mt19937& rng,
+                                  double temperature = 1.0);
+
 #endif
