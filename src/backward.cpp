@@ -346,3 +346,51 @@ MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
             multiply(transpose(X), dV),
             dWo};
 }
+
+TransformerBlockGrads transformer_block_backward(const Matrix& x,
+                                                 const TransformerBlock& block,
+                                                 std::size_t num_heads,
+                                                 const Matrix& dy) {
+    require_same_shape(x, dy, "transformer_block_backward");
+
+    // Recompute the forward pass, keeping every intermediate:
+    //   a = ln1(x);  h = x + mha(a)
+    //   c = ln2(h);  f1 = c W1 + b1;  g = gelu(f1);  out = h + g W2 + b2
+    Matrix a = layer_norm(x, block.ln1_gamma, block.ln1_beta);
+    Matrix h = x + multi_head_attention(a, block.Wq, block.Wk, block.Wv,
+                                        block.Wo, num_heads);
+    Matrix c = layer_norm(h, block.ln2_gamma, block.ln2_beta);
+    Matrix f1 = linear(c, block.W1, block.b1);
+    Matrix g = gelu(f1);
+
+    TransformerBlock grads(x.cols());
+
+    // out = h + ffn: the shortcut passes dy straight to h,
+    // and the feed-forward branch adds its own gradient on top.
+    LinearGrads l2 = linear_backward(g, block.W2, dy);
+    grads.W2 = l2.dweights;
+    grads.b2 = l2.dbias;
+
+    LinearGrads l1 = linear_backward(c, block.W1, gelu_backward(f1, l2.dinput));
+    grads.W1 = l1.dweights;
+    grads.b1 = l1.dbias;
+
+    LayerNormGrads n2 = layer_norm_backward(h, block.ln2_gamma, l1.dinput);
+    grads.ln2_gamma = n2.dgamma;
+    grads.ln2_beta = n2.dbeta;
+    Matrix dh = dy + n2.dx;
+
+    // h = x + mha(a): same pattern again.
+    MultiHeadGrads mh = multi_head_attention_backward(
+        a, block.Wq, block.Wk, block.Wv, block.Wo, num_heads, dh);
+    grads.Wq = mh.dWq;
+    grads.Wk = mh.dWk;
+    grads.Wv = mh.dWv;
+    grads.Wo = mh.dWo;
+
+    LayerNormGrads n1 = layer_norm_backward(x, block.ln1_gamma, mh.dX);
+    grads.ln1_gamma = n1.dgamma;
+    grads.ln1_beta = n1.dbeta;
+
+    return {dh + n1.dx, grads};
+}

@@ -160,6 +160,42 @@ int main() {
     assert(throws([&] { multi_head_attention_backward(mX, mWq, mWk, mWv, mWo, 3, mR); }));
     assert(throws([&] { multi_head_attention_backward(mX, mWq, mWk, mWv, mWo, 2, aR); }));
 
+    // ---- transformer block ----
+    // Every weight random (including layer norms and biases) so each one
+    // actually matters in the check.
+    TransformerBlock tblock = TransformerBlock::random(4, rng, 0.5);
+    tblock.ln1_gamma = Matrix::random(1, 4, rng, 1.0);
+    tblock.ln1_beta = Matrix::random(1, 4, rng, 1.0);
+    tblock.ln2_gamma = Matrix::random(1, 4, rng, 1.0);
+    tblock.ln2_beta = Matrix::random(1, 4, rng, 1.0);
+    tblock.b1 = Matrix::random(1, 16, rng, 0.5);
+    tblock.b2 = Matrix::random(1, 4, rng, 0.5);
+
+    Matrix tX = Matrix::random(5, 4, rng, 1.0);
+    Matrix tR = Matrix::random(5, 4, rng, 1.0);
+    TransformerBlockGrads tg = transformer_block_backward(tX, tblock, 2, tR);
+
+    assert(near(tg.dx, numerical_grad(
+        [&](const Matrix& M) { return weighted_sum(transformer_block(M, tblock, 2), tR); }, tX), tol));
+
+    Matrix TransformerBlock::* fields[] = {
+        &TransformerBlock::ln1_gamma, &TransformerBlock::ln1_beta,
+        &TransformerBlock::Wq, &TransformerBlock::Wk,
+        &TransformerBlock::Wv, &TransformerBlock::Wo,
+        &TransformerBlock::ln2_gamma, &TransformerBlock::ln2_beta,
+        &TransformerBlock::W1, &TransformerBlock::b1,
+        &TransformerBlock::W2, &TransformerBlock::b2,
+    };
+    for (Matrix TransformerBlock::* field : fields) {
+        auto loss = [&](const Matrix& M) {
+            TransformerBlock b = tblock;
+            b.*field = M;
+            return weighted_sum(transformer_block(tX, b, 2), tR);
+        };
+        assert(near(tg.dblock.*field, numerical_grad(loss, tblock.*field), tol));
+    }
+    assert(throws([&] { transformer_block_backward(tX, tblock, 2, Matrix(5, 3)); }));
+
     std::cout << "All backward tests passed.\n";
     return 0;
 }

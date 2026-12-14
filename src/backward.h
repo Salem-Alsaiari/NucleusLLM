@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "matrix.h"
+#include "model.h"
 
 // Mean cross-entropy: average over rows of -log(softmax(logits row)[target]).
 // logits is tokens x vocab_size, one target id per row.
@@ -59,5 +60,14 @@ MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
                                              const Matrix& Wk, const Matrix& Wv,
                                              const Matrix& Wo, std::size_t num_heads,
                                              const Matrix& dy);
+
+// y = transformer_block(x, block, num_heads). The gradients for the
+// block's weights come back in a TransformerBlock, so every weight's
+// gradient sits in the field with the same name.
+struct TransformerBlockGrads { Matrix dx; TransformerBlock dblock; };
+TransformerBlockGrads transformer_block_backward(const Matrix& x,
+                                                 const TransformerBlock& block,
+                                                 std::size_t num_heads,
+                                                 const Matrix& dy);
 
 #endif
