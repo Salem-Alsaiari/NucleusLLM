@@ -43,4 +43,21 @@ LayerNormGrads layer_norm_backward(const Matrix& x, const Matrix& gamma,
 Matrix embed_backward(const Matrix& dy, const std::vector<std::size_t>& ids,
                       std::size_t vocab_size);
 
+// y = softmax_rows(x); takes the forward OUTPUT y. Entries where y is 0
+// (masked by causal_mask) get gradient 0.
+Matrix softmax_rows_backward(const Matrix& y, const Matrix& dy);
+
+// y = attention(X, Wq, Wk, Wv)
+struct AttentionGrads { Matrix dX, dWq, dWk, dWv; };
+AttentionGrads attention_backward(const Matrix& X, const Matrix& Wq,
+                                  const Matrix& Wk, const Matrix& Wv,
+                                  const Matrix& dy);
+
+// y = multi_head_attention(X, Wq, Wk, Wv, Wo, num_heads)
+struct MultiHeadGrads { Matrix dX, dWq, dWk, dWv, dWo; };
+MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
+                                             const Matrix& Wk, const Matrix& Wv,
+                                             const Matrix& Wo, std::size_t num_heads,
+                                             const Matrix& dy);
+
 #endif

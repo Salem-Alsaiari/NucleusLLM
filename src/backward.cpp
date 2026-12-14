@@ -210,3 +210,139 @@ Matrix embed_backward(const Matrix& dy, const std::vector<std::size_t>& ids,
 
     return dtable;
 }
+
+Matrix softmax_rows_backward(const Matrix& y, const Matrix& dy) {
+    require_same_shape(y, dy, "softmax_rows_backward");
+
+    // dx_j = y_j * (dy_j - sum_k dy_k y_k), per row
+    Matrix dx(y.rows(), y.cols());
+
+    for (std::size_t i = 0; i < y.rows(); i++) {
+        double dot_row = 0.0;
+        for (std::size_t j = 0; j < y.cols(); j++) dot_row += dy(i, j) * y(i, j);
+
+        for (std::size_t j = 0; j < y.cols(); j++) {
+            dx(i, j) = y(i, j) * (dy(i, j) - dot_row);
+        }
+    }
+
+    return dx;
+}
+
+// Backward of one causal attention head on already-projected Q, K, V
+// (the same steps as attend() in model.cpp).
+struct AttendGrads { Matrix dQ, dK, dV; };
+
+static AttendGrads attend_backward(const Matrix& Q, const Matrix& K,
+                                   const Matrix& V, const Matrix& dy) {
+    // Recompute the forward pass.
+    const double s = 1.0 / std::sqrt(static_cast<double>(Q.cols()));
+    Matrix P = softmax_rows(causal_mask(scale(multiply(Q, transpose(K)), s)));
+
+    // out = P V
+    Matrix dP = multiply(dy, transpose(V));
+    Matrix dV = multiply(transpose(P), dy);
+
+    // P = softmax(mask(S)); masked entries have P = 0, so they get dS = 0.
+    Matrix dS = softmax_rows_backward(P, dP);
+
+    // S = s * Q K^T
+    Matrix dQ = scale(multiply(dS, K), s);
+    Matrix dK = scale(multiply(transpose(dS), Q), s);
+
+    return {dQ, dK, dV};
+}
+
+AttentionGrads attention_backward(const Matrix& X, const Matrix& Wq,
+                                  const Matrix& Wk, const Matrix& Wv,
+                                  const Matrix& dy) {
+    Matrix Q = multiply(X, Wq);
+    Matrix K = multiply(X, Wk);
+    Matrix V = multiply(X, Wv);
+
+    if (dy.rows() != X.rows() || dy.cols() != V.cols()) {
+        throw std::invalid_argument(
+            "attention_backward: dy must be " + std::to_string(X.rows()) + "x" +
+            std::to_string(V.cols()) + ", got " + shape(dy) + "."
+        );
+    }
+
+    AttendGrads g = attend_backward(Q, K, V, dy);
+
+    // Q = X Wq etc.; X feeds all three, so its gradient is the sum.
+    Matrix dX = multiply(g.dQ, transpose(Wq)) +
+                multiply(g.dK, transpose(Wk)) +
+                multiply(g.dV, transpose(Wv));
+
+    return {dX,
+            multiply(transpose(X), g.dQ),
+            multiply(transpose(X), g.dK),
+            multiply(transpose(X), g.dV)};
+}
+
+MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
+                                             const Matrix& Wk, const Matrix& Wv,
+                                             const Matrix& Wo, std::size_t num_heads,
+                                             const Matrix& dy) {
+    const std::size_t d_model = X.cols();
+    if (num_heads == 0 || d_model % num_heads != 0) {
+        throw std::invalid_argument(
+            "multi_head_attention_backward: d_model " + std::to_string(d_model) +
+            " must divide evenly by num_heads " + std::to_string(num_heads) + "."
+        );
+    }
+    if (dy.rows() != X.rows() || dy.cols() != d_model) {
+        throw std::invalid_argument(
+            "multi_head_attention_backward: dy must be " + shape(X) +
+            ", got " + shape(dy) + "."
+        );
+    }
+
+    // Recompute the forward pass up to the joined heads.
+    Matrix Q = multiply(X, Wq);
+    Matrix K = multiply(X, Wk);
+    Matrix V = multiply(X, Wv);
+    const std::size_t d_head = d_model / num_heads;
+
+    std::vector<Matrix> heads;
+    heads.reserve(num_heads);
+    for (std::size_t h = 0; h < num_heads; h++) {
+        std::size_t start = h * d_head;
+        Matrix Qh = slice_cols(Q, start, d_head);
+        Matrix Kh = slice_cols(K, start, d_head);
+        Matrix P = softmax_rows(causal_mask(scale(
+            multiply(Qh, transpose(Kh)), 1.0 / std::sqrt(static_cast<double>(d_head)))));
+        heads.push_back(multiply(P, slice_cols(V, start, d_head)));
+    }
+    Matrix joined = concat_cols(heads);
+
+    // out = joined Wo
+    Matrix dWo = multiply(transpose(joined), dy);
+    Matrix djoined = multiply(dy, transpose(Wo));
+
+    // Backward of concat is slicing; backward of slicing is concat.
+    std::vector<Matrix> dQs, dKs, dVs;
+    for (std::size_t h = 0; h < num_heads; h++) {
+        std::size_t start = h * d_head;
+        AttendGrads g = attend_backward(slice_cols(Q, start, d_head),
+                                        slice_cols(K, start, d_head),
+                                        slice_cols(V, start, d_head),
+                                        slice_cols(djoined, start, d_head));
+        dQs.push_back(g.dQ);
+        dKs.push_back(g.dK);
+        dVs.push_back(g.dV);
+    }
+    Matrix dQ = concat_cols(dQs);
+    Matrix dK = concat_cols(dKs);
+    Matrix dV = concat_cols(dVs);
+
+    Matrix dX = multiply(dQ, transpose(Wq)) +
+                multiply(dK, transpose(Wk)) +
+                multiply(dV, transpose(Wv));
+
+    return {dX,
+            multiply(transpose(X), dQ),
+            multiply(transpose(X), dK),
+            multiply(transpose(X), dV),
+            dWo};
+}

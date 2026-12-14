@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "backward.h"
+#include "model.h"
 
 int main() {
     std::mt19937 rng(123);
@@ -96,6 +97,68 @@ int main() {
     Matrix dh = gelu_backward(h, dg);
     Matrix dW1 = linear_backward(x, W1, dh).dweights;
     assert(near(dW1, numerical_grad(loss_of_W1, W1), tol));
+
+    // ---- softmax_rows (plain and with the causal mask) ----
+    Matrix sx = Matrix::random(4, 4, rng, 2.0);
+    Matrix sR = Matrix::random(4, 4, rng, 1.0);
+    assert(near(softmax_rows_backward(softmax_rows(sx), sR), numerical_grad(
+        [&](const Matrix& X) { return weighted_sum(softmax_rows(X), sR); }, sx), tol));
+    Matrix sdm = softmax_rows_backward(softmax_rows(causal_mask(sx)), sR);
+    assert(near(sdm, numerical_grad(
+        [&](const Matrix& X) { return weighted_sum(softmax_rows(causal_mask(X)), sR); }, sx), tol));
+    assert(sdm(0, 1) == 0.0 && sdm(0, 3) == 0.0);  // masked: no gradient, no NaN
+
+    // ---- single-head attention ----
+    Matrix aX = Matrix::random(5, 4, rng, 1.0);
+    Matrix aWq = Matrix::random(4, 3, rng, 0.7);
+    Matrix aWk = Matrix::random(4, 3, rng, 0.7);
+    Matrix aWv = Matrix::random(4, 2, rng, 0.7);
+    Matrix aR = Matrix::random(5, 2, rng, 1.0);
+    AttentionGrads ag = attention_backward(aX, aWq, aWk, aWv, aR);
+    assert(near(ag.dX, numerical_grad(
+        [&](const Matrix& M) { return weighted_sum(attention(M, aWq, aWk, aWv), aR); }, aX), tol));
+    assert(near(ag.dWq, numerical_grad(
+        [&](const Matrix& M) { return weighted_sum(attention(aX, M, aWk, aWv), aR); }, aWq), tol));
+    assert(near(ag.dWk, numerical_grad(
+        [&](const Matrix& M) { return weighted_sum(attention(aX, aWq, M, aWv), aR); }, aWk), tol));
+    assert(near(ag.dWv, numerical_grad(
+        [&](const Matrix& M) { return weighted_sum(attention(aX, aWq, aWk, M), aR); }, aWv), tol));
+    assert(throws([&] { attention_backward(aX, aWq, aWk, aWv, Matrix(5, 3)); }));
+
+    // Causality in reverse: output row 0 only depends on input row 0, so a
+    // gradient on output row 0 alone must give zero gradient to later inputs.
+    Matrix first_only(5, 2);
+    first_only(0, 0) = 1.0;
+    Matrix dfirst = attention_backward(aX, aWq, aWk, aWv, first_only).dX;
+    for (std::size_t i = 1; i < 5; i++)
+        for (std::size_t j = 0; j < 4; j++) assert(dfirst(i, j) == 0.0);
+
+    // ---- multi-head attention ----
+    Matrix mX = Matrix::random(5, 4, rng, 1.0);
+    Matrix mWq = Matrix::random(4, 4, rng, 0.7);
+    Matrix mWk = Matrix::random(4, 4, rng, 0.7);
+    Matrix mWv = Matrix::random(4, 4, rng, 0.7);
+    Matrix mWo = Matrix::random(4, 4, rng, 0.7);
+    Matrix mR = Matrix::random(5, 4, rng, 1.0);
+    for (std::size_t heads : {1, 2, 4}) {
+        auto f = [&](const Matrix& X, const Matrix& Wq, const Matrix& Wk,
+                     const Matrix& Wv, const Matrix& Wo) {
+            return weighted_sum(multi_head_attention(X, Wq, Wk, Wv, Wo, heads), mR);
+        };
+        MultiHeadGrads mg2 = multi_head_attention_backward(mX, mWq, mWk, mWv, mWo, heads, mR);
+        assert(near(mg2.dX, numerical_grad(
+            [&](const Matrix& M) { return f(M, mWq, mWk, mWv, mWo); }, mX), tol));
+        assert(near(mg2.dWq, numerical_grad(
+            [&](const Matrix& M) { return f(mX, M, mWk, mWv, mWo); }, mWq), tol));
+        assert(near(mg2.dWk, numerical_grad(
+            [&](const Matrix& M) { return f(mX, mWq, M, mWv, mWo); }, mWk), tol));
+        assert(near(mg2.dWv, numerical_grad(
+            [&](const Matrix& M) { return f(mX, mWq, mWk, M, mWo); }, mWv), tol));
+        assert(near(mg2.dWo, numerical_grad(
+            [&](const Matrix& M) { return f(mX, mWq, mWk, mWv, M); }, mWo), tol));
+    }
+    assert(throws([&] { multi_head_attention_backward(mX, mWq, mWk, mWv, mWo, 3, mR); }));
+    assert(throws([&] { multi_head_attention_backward(mX, mWq, mWk, mWv, mWo, 2, aR); }));
 
     std::cout << "All backward tests passed.\n";
     return 0;
