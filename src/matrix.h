@@ -8,11 +8,15 @@
 #include <initializer_list>
 #include <random>
 
+// Element type of every matrix. float halves memory and doubles how many
+// numbers one SIMD instruction handles; real LLMs train in float32 or lower.
+using Scalar = float;
+
 class Matrix {
 private:
     std::size_t rows_;
     std::size_t cols_;
-    std::vector<double> data_;
+    std::vector<Scalar> data_;
 
 public:
     // Constructor
@@ -32,14 +36,14 @@ public:
     std::size_t cols() const;
 
     // Access matrix elements
-    double& operator()(std::size_t row, std::size_t col);
-    const double& operator()(std::size_t row,
+    Scalar& operator()(std::size_t row, std::size_t col);
+    const Scalar& operator()(std::size_t row,
                              std::size_t col) const;
 
     // Raw row-major storage, unchecked. For hot loops that have already
     // validated their indexes (e.g. multiply); use operator() everywhere else.
-    double* data();
-    const double* data() const;
+    Scalar* data();
+    const Scalar* data() const;
 
     // Print matrix
     void print() const;

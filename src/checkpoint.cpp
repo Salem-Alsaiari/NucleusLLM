@@ -7,7 +7,9 @@
 #include <stdexcept>
 #include <vector>
 
-static const char MAGIC[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '1'};
+// Version 2 stores float values; version 1 (doubles) is rejected with a hint.
+static const char MAGIC[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '2'};
+static const char OLD_MAGIC[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '1'};
 
 static void write_u64(std::ofstream& out, std::uint64_t value) {
     out.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -55,7 +57,7 @@ void save_checkpoint(const std::string& path, const GPT& model,
         write_u64(out, vocab.size());
         out.write(vocab.data(), static_cast<std::streamsize>(vocab.size()));
 
-        std::vector<double> buffer;
+        std::vector<Scalar> buffer;
         for (const Matrix* p : parameters(model)) {
             write_u64(out, p->rows());
             write_u64(out, p->cols());
@@ -63,7 +65,7 @@ void save_checkpoint(const std::string& path, const GPT& model,
             for (std::size_t i = 0; i < p->rows(); i++)
                 for (std::size_t j = 0; j < p->cols(); j++) buffer.push_back((*p)(i, j));
             out.write(reinterpret_cast<const char*>(buffer.data()),
-                      static_cast<std::streamsize>(buffer.size() * sizeof(double)));
+                      static_cast<std::streamsize>(buffer.size() * sizeof(Scalar)));
         }
 
         out.flush();
@@ -84,6 +86,10 @@ Checkpoint load_checkpoint(const std::string& path) {
 
     char magic[sizeof(MAGIC)] = {};
     in.read(magic, sizeof(magic));
+    if (in && std::memcmp(magic, OLD_MAGIC, sizeof(OLD_MAGIC)) == 0) {
+        throw std::runtime_error("load_checkpoint: '" + path + "' uses the old double "
+                                 "format; retrain to make a new one.");
+    }
     if (!in || std::memcmp(magic, MAGIC, sizeof(MAGIC)) != 0) {
         throw std::runtime_error("load_checkpoint: '" + path + "' is not a NucleusLLM checkpoint.");
     }
@@ -113,7 +119,7 @@ Checkpoint load_checkpoint(const std::string& path) {
         throw std::runtime_error("load_checkpoint: vocabulary is damaged (not sorted and unique).");
     }
 
-    std::vector<double> buffer;
+    std::vector<Scalar> buffer;
     for (Matrix* p : parameters(checkpoint.model)) {
         std::uint64_t rows = read_u64(in, path);
         std::uint64_t cols = read_u64(in, path);
@@ -127,7 +133,7 @@ Checkpoint load_checkpoint(const std::string& path) {
 
         buffer.resize(rows * cols);
         if (!in.read(reinterpret_cast<char*>(buffer.data()),
-                     static_cast<std::streamsize>(buffer.size() * sizeof(double)))) {
+                     static_cast<std::streamsize>(buffer.size() * sizeof(Scalar)))) {
             throw std::runtime_error("load_checkpoint: '" + path + "' ends early.");
         }
         std::size_t k = 0;

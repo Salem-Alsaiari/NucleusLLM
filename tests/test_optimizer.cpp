@@ -43,7 +43,7 @@ int main() {
             for (std::size_t j = 0; j < params[k]->cols(); j++) {
                 double g = (*pg[k])(i, j);
                 double expected = (*pb[k])(i, j) - 0.01 * g / (std::abs(g) + 1e-8);
-                assert(near((*params[k])(i, j), expected, 1e-12));
+                assert(near((*params[k])(i, j), expected));
             }
 
     // A zero gradient on the very first step leaves weights unchanged

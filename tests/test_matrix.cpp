@@ -8,40 +8,8 @@
 #include <string>
 
 #include "matrix.h"
+#include "test_util.h"
 
-static bool near(double a, double b, double tol = 1e-9) {
-    return std::abs(a - b) < tol;
-}
-
-static bool near(const Matrix& A, const Matrix& B, double tol = 1e-9) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) return false;
-    for (std::size_t i = 0; i < A.rows(); i++)
-        for (std::size_t j = 0; j < A.cols(); j++)
-            if (!near(A(i, j), B(i, j), tol)) return false;
-    return true;
-}
-
-template <typename F>
-static bool throws(F f) {
-    try { f(); } catch (const std::exception&) { return true; }
-    return false;
-}
-
-// Numerical gradient of scalar f at X: (f(X+h) - f(X-h)) / 2h per element.
-// Compare your hand-written backward passes against this.
-static Matrix numerical_grad(const std::function<double(const Matrix&)>& f,
-                             Matrix X, double h = 1e-5) {
-    Matrix G(X.rows(), X.cols());
-    for (std::size_t i = 0; i < X.rows(); i++)
-        for (std::size_t j = 0; j < X.cols(); j++) {
-            double orig = X(i, j);
-            X(i, j) = orig + h; double up = f(X);
-            X(i, j) = orig - h; double down = f(X);
-            X(i, j) = orig;
-            G(i, j) = (up - down) / (2 * h);
-        }
-    return G;
-}
 
 int main() {
     Matrix A = Matrix{{1, 2, 3}, {4, 5, 6}};
@@ -96,8 +64,8 @@ int main() {
     // GELU: known values, ~x for large x, ~0 for very negative x
     Matrix ge = gelu(Matrix{{0, 1, -1, 10, -10}});
     assert(near(ge(0, 0), 0.0));
-    assert(near(ge(0, 1), 0.8411919906082768, 1e-12));
-    assert(near(ge(0, 2), -0.15880800939172324, 1e-12));
+    assert(near(ge(0, 1), 0.8411919906082768));
+    assert(near(ge(0, 2), -0.15880800939172324));
     assert(near(ge(0, 3), 10.0) && near(ge(0, 4), 0.0));
 
     // Layer norm: each row ends with mean 0, variance ~1
@@ -155,7 +123,7 @@ int main() {
 
     // Gradient checker self-test: d/dv1 of dot(v1, v2) is v2
     Matrix g = numerical_grad([&](const Matrix& x) { return dot(x, v2); }, v1);
-    assert(near(g, v2, 1e-6));
+    assert(near(g, v2, 1e-2));
 
     // List constructor rejects ragged rows and empty lists
     assert(throws([] { Matrix{{1, 2}, {3}}; }));

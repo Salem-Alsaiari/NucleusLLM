@@ -63,7 +63,7 @@ Matrix Matrix::random(std::size_t rows, std::size_t cols,
                       std::mt19937& rng, double stddev) {
     Matrix result(rows, cols);
     std::normal_distribution<double> dist(0.0, stddev);
-    for (double& x : result.data_) x = dist(rng);
+    for (Scalar& x : result.data_) x = static_cast<Scalar>(dist(rng));
     return result;
 }
 
@@ -97,7 +97,7 @@ std::size_t Matrix::cols() const {
 }
 
 // Access element (modifiable)
-double& Matrix::operator()(std::size_t row,
+Scalar& Matrix::operator()(std::size_t row,
                            std::size_t col) {
 
     if (row >= rows_ || col >= cols_) {
@@ -108,7 +108,7 @@ double& Matrix::operator()(std::size_t row,
 }
 
 // Access element (read-only)
-const double& Matrix::operator()(std::size_t row,
+const Scalar& Matrix::operator()(std::size_t row,
                                  std::size_t col) const {
 
     if (row >= rows_ || col >= cols_) {
@@ -118,11 +118,11 @@ const double& Matrix::operator()(std::size_t row,
     return data_[row * cols_ + col];
 }
 
-double* Matrix::data() {
+Scalar* Matrix::data() {
     return data_.data();
 }
 
-const double* Matrix::data() const {
+const Scalar* Matrix::data() const {
     return data_.data();
 }
 
@@ -202,9 +202,9 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
     const std::size_t inner = A.cols();
     const std::size_t m = B.cols();
 
-    const double* a_data = A.data();
-    const double* b_data = B.data();
-    double* out_data = result.data();
+    const Scalar* a_data = A.data();
+    const Scalar* b_data = B.data();
+    Scalar* out_data = result.data();
 
     // i-k-j order: the inner loop walks B and result along a row, which is
     // contiguous in memory, so the CPU cache is used well. Same sums as i-j-k.
@@ -212,14 +212,14 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
     // limits keep every index in range (asserted in debug/check builds).
     for (std::size_t i = 0; i < n; i++) {
 
-        double* out_row = out_data + i * m;
+        Scalar* out_row = out_data + i * m;
 
         for (std::size_t k = 0; k < inner; k++) {
 
             assert(i * inner + k < n * inner && k * m + m <= inner * m);
 
-            const double a = a_data[i * inner + k];
-            const double* b_row = b_data + k * m;
+            const Scalar a = a_data[i * inner + k];
+            const Scalar* b_row = b_data + k * m;
 
             for (std::size_t j = 0; j < m; j++) {
 
@@ -279,7 +279,7 @@ Matrix softmax(const Matrix& A) {
     double max_value = A(0, 0);
 
     for (std::size_t i = 1; i < A.rows(); i++) {
-        max_value = std::max(max_value, A(i, 0));
+        max_value = std::max<double>(max_value, A(i, 0));
     }
 
     // Calculate exponentials and their sum.
@@ -306,7 +306,7 @@ Matrix softmax_rows(const Matrix& A) {
         // Subtract the row max so exp() can't overflow.
         double max_value = A(i, 0);
         for (std::size_t j = 1; j < A.cols(); j++) {
-            max_value = std::max(max_value, A(i, j));
+            max_value = std::max<double>(max_value, A(i, j));
         }
 
         double sum = 0.0;
@@ -334,7 +334,7 @@ Matrix causal_mask(const Matrix& scores) {
 
     for (std::size_t i = 0; i < result.rows(); i++) {
         for (std::size_t j = i + 1; j < result.cols(); j++) {
-            result(i, j) = -std::numeric_limits<double>::infinity();
+            result(i, j) = -std::numeric_limits<Scalar>::infinity();
         }
     }
 
@@ -346,7 +346,7 @@ Matrix relu(const Matrix& A) {
 
     for (std::size_t i = 0; i < A.rows(); i++) {
         for (std::size_t j = 0; j < A.cols(); j++) {
-            result(i, j) = std::max(0.0, A(i, j));
+            result(i, j) = std::max(Scalar(0), A(i, j));
         }
     }
 

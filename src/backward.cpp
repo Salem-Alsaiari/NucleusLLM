@@ -49,7 +49,7 @@ double cross_entropy(const Matrix& logits, const std::vector<std::size_t>& targe
         // subtracted so exp() can't overflow.
         double max_value = logits(i, 0);
         for (std::size_t j = 1; j < logits.cols(); j++) {
-            max_value = std::max(max_value, logits(i, j));
+            max_value = std::max<double>(max_value, logits(i, j));
         }
 
         double sum = 0.0;

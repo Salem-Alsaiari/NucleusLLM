@@ -7,24 +7,7 @@
 
 #include "model.h"
 #include "tokenizer.h"
-
-static bool near(double a, double b, double tol = 1e-9) {
-    return std::abs(a - b) < tol;
-}
-
-static bool near(const Matrix& A, const Matrix& B, double tol = 1e-9) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) return false;
-    for (std::size_t i = 0; i < A.rows(); i++)
-        for (std::size_t j = 0; j < A.cols(); j++)
-            if (!near(A(i, j), B(i, j), tol)) return false;
-    return true;
-}
-
-template <typename F>
-static bool throws(F f) {
-    try { f(); } catch (const std::exception&) { return true; }
-    return false;
-}
+#include "test_util.h"
 
 int main() {
     // causal_mask + softmax_rows: lower-triangular weights, rows sum to 1
