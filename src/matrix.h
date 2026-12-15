@@ -36,6 +36,11 @@ public:
     const double& operator()(std::size_t row,
                              std::size_t col) const;
 
+    // Raw row-major storage, unchecked. For hot loops that have already
+    // validated their indexes (e.g. multiply); use operator() everywhere else.
+    double* data();
+    const double* data() const;
+
     // Print matrix
     void print() const;
 

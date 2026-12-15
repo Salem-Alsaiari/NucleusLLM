@@ -7,6 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <string>
+#include <cassert>
 
 // "2x3" for error messages
 static std::string shape(const Matrix& M) {
@@ -117,6 +118,14 @@ const double& Matrix::operator()(std::size_t row,
     return data_[row * cols_ + col];
 }
 
+double* Matrix::data() {
+    return data_.data();
+}
+
+const double* Matrix::data() const {
+    return data_.data();
+}
+
 // Print matrix
 void Matrix::print() const {
 
@@ -189,13 +198,32 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
 
     Matrix result(A.rows(), B.cols());
 
-    for (std::size_t i = 0; i < A.rows(); i++) {
+    const std::size_t n = A.rows();
+    const std::size_t inner = A.cols();
+    const std::size_t m = B.cols();
 
-        for (std::size_t j = 0; j < B.cols(); j++) {
+    const double* a_data = A.data();
+    const double* b_data = B.data();
+    double* out_data = result.data();
 
-            for (std::size_t k = 0; k < A.cols(); k++) {
+    // i-k-j order: the inner loop walks B and result along a row, which is
+    // contiguous in memory, so the CPU cache is used well. Same sums as i-j-k.
+    // Unchecked pointers are safe here: the shape check above plus these loop
+    // limits keep every index in range (asserted in debug/check builds).
+    for (std::size_t i = 0; i < n; i++) {
 
-                result(i, j) += A(i, k) * B(k, j);
+        double* out_row = out_data + i * m;
+
+        for (std::size_t k = 0; k < inner; k++) {
+
+            assert(i * inner + k < n * inner && k * m + m <= inner * m);
+
+            const double a = a_data[i * inner + k];
+            const double* b_row = b_data + k * m;
+
+            for (std::size_t j = 0; j < m; j++) {
+
+                out_row[j] += a * b_row[j];
             }
         }
     }
