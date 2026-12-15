@@ -8,7 +8,8 @@ GCC_STATIC = -static-libstdc++ -static-libgcc
 # Build mode: debug (default), release, or check. Each gets its own folder.
 MODE ?= debug
 ifeq ($(MODE),release)
-    CXXFLAGS = $(BASEFLAGS) -O2 -DNDEBUG $(GCC_STATIC)
+    # -march=native: use every instruction this CPU has (AVX2 etc.); the exe may not run on older CPUs.
+    CXXFLAGS = $(BASEFLAGS) -O3 -march=native -DNDEBUG $(GCC_STATIC)
 else ifeq ($(MODE),check)
     # MinGW g++ has no sanitizer runtime, so check mode uses MSYS2 CLANG64's clang++.
     CLANG_BIN ?= /c/msys64/clang64/bin
