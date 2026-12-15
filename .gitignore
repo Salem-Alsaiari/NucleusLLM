@@ -82,3 +82,6 @@ Testing/
 
 # Training datasets: never commit
 /data/
+
+# Trained model checkpoints: never commit
+/models/

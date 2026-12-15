@@ -198,7 +198,8 @@ std::vector<const Matrix*> parameters(const GPT& model) {
 
 std::vector<std::size_t> generate(const GPT& model, std::vector<std::size_t> prompt,
                                   std::size_t num_tokens, std::mt19937& rng,
-                                  double temperature) {
+                                  double temperature,
+                                  std::optional<std::size_t> stop_token) {
     if (prompt.empty()) {
         throw std::invalid_argument("generate: prompt must have at least one token.");
     }
@@ -234,6 +235,7 @@ std::vector<std::size_t> generate(const GPT& model, std::vector<std::size_t> pro
         }
 
         prompt.push_back(next);
+        if (stop_token && next == *stop_token) break;
     }
 
     return prompt;

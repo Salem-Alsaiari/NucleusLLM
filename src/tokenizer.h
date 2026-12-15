@@ -20,6 +20,10 @@ public:
 
     std::size_t vocab_size() const;
 
+    // Every character in the vocabulary, sorted (id order). Passing this
+    // string to the constructor rebuilds the exact same tokenizer.
+    const std::string& vocabulary() const;
+
     std::vector<std::size_t> encode(const std::string& text) const;
     std::string decode(const std::vector<std::size_t>& ids) const;
 };

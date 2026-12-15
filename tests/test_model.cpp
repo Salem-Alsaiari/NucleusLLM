@@ -201,6 +201,20 @@ int main() {
     }
     // Longer than max_seq_len works (only the last 4 tokens are used)
     assert(generate(small, {0, 1, 2, 3, 4}, 3, g1).size() == 8);
+    // Stop token: ends right after the model produces it
+    for (std::size_t stop = 0; stop < 6; stop++) {
+        std::mt19937 gs(stop);
+        std::vector<std::size_t> s = generate(small, {2}, 50, gs, 1.0, stop);
+        std::size_t produced = s.size() - 1;
+        assert(produced >= 1 && produced <= 50);
+        // Stopped at the first occurrence, or hit the limit without one
+        for (std::size_t k = 1; k + 1 < s.size(); k++) assert(s[k] != stop);
+        assert(s.back() == stop || produced == 50);
+    }
+    // A stop token in the prompt doesn't count, only new tokens do
+    std::mt19937 gp(1);
+    assert(generate(small, {3, 3}, 5, gp, 1.0, 3).size() >= 3);
+
     assert(throws([&] { generate(small, {}, 3, g1); }));
     assert(throws([&] { generate(small, {0}, 3, g1, -1.0); }));
 
