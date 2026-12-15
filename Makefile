@@ -1,26 +1,29 @@
 
 CXX = g++
 BASEFLAGS = -std=c++20 -Wall -Wextra -Isrc -MMD -MP
-# Bake g++'s runtime into each .exe so an older libstdc++-6.dll earlier on
-# PATH (e.g. Git for Windows' mingw64) can't be picked up at run time.
-GCC_STATIC = -static-libstdc++ -static-libgcc
+# Fully static: bake g++'s runtime (libstdc++, libgcc, winpthread for threads)
+# into each .exe so older DLLs earlier on PATH (e.g. Git for Windows' mingw64)
+# can't be picked up at run time.
+GCC_STATIC = -static
 
 # Build mode: debug (default), release, or check. Each gets its own folder.
 MODE ?= debug
 ifeq ($(MODE),release)
     # -march=native: use every instruction this CPU has (AVX2 etc.); the exe may not run on older CPUs.
-    CXXFLAGS = $(BASEFLAGS) -O3 -march=native -DNDEBUG $(GCC_STATIC)
+    CXXFLAGS = $(BASEFLAGS) -O3 -march=native -DNDEBUG -fopenmp $(GCC_STATIC)
 else ifeq ($(MODE),check)
     # MinGW g++ has no sanitizer runtime, so check mode uses MSYS2 CLANG64's clang++.
     CLANG_BIN ?= /c/msys64/clang64/bin
     CXX = $(CLANG_BIN)/clang++
     CXXFLAGS = $(BASEFLAGS) -O1 -g -fno-omit-frame-pointer \
                -fsanitize=address,undefined \
-               -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG
+               -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG \
+               -fopenmp
+    # -fopenmp needs CLANG64's llvm-openmp package (libomp).
     # The sanitizer runtime DLLs live next to clang++.
     RUN = PATH="$(CLANG_BIN):$$PATH"
 else
-    CXXFLAGS = $(BASEFLAGS) -O0 -g $(GCC_STATIC)
+    CXXFLAGS = $(BASEFLAGS) -O0 -g -fopenmp $(GCC_STATIC)
 endif
 
 BUILD = build/$(MODE)
@@ -44,7 +47,7 @@ $(BUILD)/%.o: src/%.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 run: $(TARGET)
-	./$(TARGET)
+	./$(TARGET) $(ARGS)
 
 # Builds and runs every tests/*.cpp; stops at the first failing one.
 test: $(TEST_BINS)

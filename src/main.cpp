@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -66,10 +67,25 @@ static void train(const std::string& path, std::size_t steps,
         std::vector<Matrix*> sum = parameters(grads);
         for (Matrix* p : sum) *p = Matrix(p->rows(), p->cols());
 
+        // Draw windows first, on this thread: rng isn't thread-safe, and the
+        // same draw order keeps runs identical to the single-threaded version.
+        std::vector<Window> windows;
         for (std::size_t b = 0; b < BATCH_SIZE; b++) {
-            Window w = random_window(data.train, SEQ_LEN, rng);
-            LossAndGrads lg = gpt_loss_and_grads(model, w.ids, w.targets);
-            std::vector<const Matrix*> g = parameters(static_cast<const GPT&>(lg.grads));
+            windows.push_back(random_window(data.train, SEQ_LEN, rng));
+        }
+
+        // OpenMP spreads the windows over a reused pool of threads. They only
+        // read the model, and each writes its own slot, so no locks needed.
+        // (Built without -fopenmp, the pragma is ignored and this runs serially.)
+        std::vector<std::optional<LossAndGrads>> results(windows.size());
+        #pragma omp parallel for
+        for (std::ptrdiff_t b = 0; b < static_cast<std::ptrdiff_t>(windows.size()); b++) {
+            results[b] = gpt_loss_and_grads(model, windows[b].ids, windows[b].targets);
+        }
+
+        // Sum in a fixed order so the result doesn't depend on thread timing.
+        for (const std::optional<LossAndGrads>& lg : results) {
+            std::vector<const Matrix*> g = parameters(static_cast<const GPT&>(lg->grads));
             for (std::size_t k = 0; k < sum.size(); k++) *sum[k] += *g[k];
         }
         for (Matrix* p : sum) *p = scale(*p, 1.0 / static_cast<double>(BATCH_SIZE));
@@ -141,8 +157,8 @@ int main(int argc, char** argv) {
 
     try {
         if (args.empty()) {
-            print_usage();
-            return EXIT_FAILURE;
+            print_usage();  // asking for help isn't an error
+            return EXIT_SUCCESS;
         }
 
         if (args[0] == "train") {
