@@ -1,4 +1,5 @@
 #include "model.h"
+#include "profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,7 @@ Matrix attention(const Matrix& X, const Matrix& Wq,
 Matrix multi_head_attention(const Matrix& X, const Matrix& Wq,
                             const Matrix& Wk, const Matrix& Wv,
                             const Matrix& Wo, std::size_t num_heads) {
+    PROF_SCOPE("multi_head_attention");
     const std::size_t d_model = X.cols();
 
     if (num_heads == 0 || d_model % num_heads != 0) {
@@ -97,11 +99,13 @@ std::size_t TransformerBlock::d_model() const {
 
 Matrix feed_forward(const Matrix& x, const Matrix& W1, const Matrix& b1,
                     const Matrix& W2, const Matrix& b2) {
+    PROF_SCOPE("feed_forward");
     return linear(gelu(linear(x, W1, b1)), W2, b2);
 }
 
 Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
                          std::size_t num_heads) {
+    PROF_SCOPE("transformer_block");
     if (x.cols() != block.d_model()) {
         throw std::invalid_argument(
             "transformer_block: input has " + std::to_string(x.cols()) +
@@ -154,6 +158,7 @@ GPT GPT::random(const GPTConfig& config, std::mt19937& rng, double stddev) {
 }
 
 Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids) {
+    PROF_SCOPE("gpt_forward");
     if (ids.empty() || ids.size() > model.config.max_seq_len) {
         throw std::invalid_argument(
             "gpt_forward: need 1.." + std::to_string(model.config.max_seq_len) +

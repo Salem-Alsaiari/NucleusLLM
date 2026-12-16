@@ -1,5 +1,6 @@
 
 #include "matrix.h"
+#include "profile.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -173,6 +174,7 @@ Matrix hadamard(const Matrix& A, const Matrix& B) {
 
 // Matrix transpose
 Matrix transpose(const Matrix& A) {
+    PROF_SCOPE("transpose");
 
     Matrix result(A.cols(), A.rows());
 
@@ -188,6 +190,7 @@ Matrix transpose(const Matrix& A) {
 
 // Matrix multiplication
 Matrix multiply(const Matrix& A, const Matrix& B) {
+    PROF_SCOPE("multiply");
 
     if (A.cols() != B.rows()) {
         throw std::invalid_argument(
@@ -300,6 +303,7 @@ Matrix softmax(const Matrix& A) {
 }
 
 Matrix softmax_rows(const Matrix& A) {
+    PROF_SCOPE("softmax_rows");
     Matrix result(A.rows(), A.cols());
 
     for (std::size_t i = 0; i < A.rows(); i++) {
@@ -354,15 +358,19 @@ Matrix relu(const Matrix& A) {
 }
 
 Matrix gelu(const Matrix& A) {
+    PROF_SCOPE("gelu");
     // 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
-    const double k = std::sqrt(2.0 / 3.14159265358979323846);
+    // Float math on the raw arrays: tanh is the cost, and float tanh is cheaper.
+    const Scalar k = static_cast<Scalar>(std::sqrt(2.0 / 3.14159265358979323846));
+    const Scalar c = static_cast<Scalar>(0.044715);
     Matrix result(A.rows(), A.cols());
+    const Scalar* in = A.data();
+    Scalar* out = result.data();
+    const std::size_t n = A.rows() * A.cols();
 
-    for (std::size_t i = 0; i < A.rows(); i++) {
-        for (std::size_t j = 0; j < A.cols(); j++) {
-            double x = A(i, j);
-            result(i, j) = 0.5 * x * (1.0 + std::tanh(k * (x + 0.044715 * x * x * x)));
-        }
+    for (std::size_t e = 0; e < n; e++) {
+        const Scalar x = in[e];
+        out[e] = Scalar(0.5) * x * (1 + std::tanh(k * (x + c * x * x * x)));
     }
 
     return result;
@@ -370,6 +378,7 @@ Matrix gelu(const Matrix& A) {
 
 Matrix layer_norm(const Matrix& A, const Matrix& gamma,
                   const Matrix& beta, double eps) {
+    PROF_SCOPE("layer_norm");
     if (gamma.rows() != 1 || gamma.cols() != A.cols() ||
         beta.rows() != 1 || beta.cols() != A.cols()) {
         throw std::invalid_argument(
@@ -419,6 +428,7 @@ Matrix subtract(const Matrix& A, const Matrix& B) {
 }
 
 Matrix add_bias(const Matrix& A, const Matrix& bias) {
+    PROF_SCOPE("add_bias");
     if (bias.rows() != 1 || bias.cols() != A.cols()) {
         throw std::invalid_argument(
             "add_bias: bias must be 1x" + std::to_string(A.cols()) +
@@ -442,6 +452,7 @@ Matrix linear(
     const Matrix& weights,
     const Matrix& bias
 ) {
+    PROF_SCOPE("linear");
     Matrix weighted = multiply(input, weights);
 
     Matrix output = add_bias(weighted, bias);

@@ -1,4 +1,5 @@
 #include "optimizer.h"
+#include "profile.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -30,6 +31,7 @@ Adam::Adam(const GPTConfig& config, double lr, double beta1, double beta2, doubl
 }
 
 void Adam::step(GPT& model, const GPT& grads) {
+    PROF_SCOPE("Adam::step");
     if (!same_config(model.config, m_.config) || !same_config(grads.config, m_.config)) {
         throw std::invalid_argument(
             "Adam::step: model and grads must have the config Adam was made with."
@@ -58,16 +60,28 @@ void Adam::step(GPT& model, const GPT& grads) {
             );
         }
 
-        for (std::size_t i = 0; i < p.rows(); i++) {
-            for (std::size_t j = 0; j < p.cols(); j++) {
-                double gij = g(i, j);
-                m(i, j) = beta1_ * m(i, j) + (1.0 - beta1_) * gij;
-                v(i, j) = beta2_ * v(i, j) + (1.0 - beta2_) * gij * gij;
+        // Element-wise over the raw arrays (shapes checked above), in float
+        // so the loop vectorizes. Same formula as
+        //   p -= lr * (m / correct1) / (sqrt(v / correct2) + eps)
+        const Scalar b1 = static_cast<Scalar>(beta1_);
+        const Scalar b2 = static_cast<Scalar>(beta2_);
+        const Scalar step_size = static_cast<Scalar>(lr_ / correct1);
+        const Scalar inv_correct2 = static_cast<Scalar>(1.0 / correct2);
+        const Scalar eps = static_cast<Scalar>(eps_);
 
-                double m_hat = m(i, j) / correct1;
-                double v_hat = v(i, j) / correct2;
-                p(i, j) -= lr_ * m_hat / (std::sqrt(v_hat) + eps_);
-            }
+        Scalar* pp = p.data();
+        const Scalar* gp = g.data();
+        Scalar* mp = m.data();
+        Scalar* vp = v.data();
+        const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(p.rows() * p.cols());
+
+        // Threads only pay off for big matrices (biases are tiny).
+        #pragma omp parallel for if (n > 16384)
+        for (std::ptrdiff_t e = 0; e < n; e++) {
+            const Scalar gi = gp[e];
+            mp[e] = b1 * mp[e] + (1 - b1) * gi;
+            vp[e] = b2 * vp[e] + (1 - b2) * gi * gi;
+            pp[e] -= step_size * mp[e] / (std::sqrt(vp[e] * inv_correct2) + eps);
         }
     }
 }

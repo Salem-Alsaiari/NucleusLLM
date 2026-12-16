@@ -1,4 +1,5 @@
 #include "backward.h"
+#include "profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,7 @@ static void require_same_shape(const Matrix& A, const Matrix& B, const char* op)
 }
 
 double cross_entropy(const Matrix& logits, const std::vector<std::size_t>& targets) {
+    PROF_SCOPE("cross_entropy");
     check_targets(logits, targets, "cross_entropy");
 
     double total = 0.0;
@@ -81,6 +83,7 @@ Matrix cross_entropy_backward(const Matrix& logits,
 }
 
 MultiplyGrads multiply_backward(const Matrix& A, const Matrix& B, const Matrix& dy) {
+    PROF_SCOPE("multiply_backward");
     if (dy.rows() != A.rows() || dy.cols() != B.cols()) {
         throw std::invalid_argument(
             "multiply_backward: dy must be " + std::to_string(A.rows()) + "x" +
@@ -106,26 +109,30 @@ Matrix sum_rows(const Matrix& A) {
 
 LinearGrads linear_backward(const Matrix& input, const Matrix& weights,
                             const Matrix& dy) {
+    PROF_SCOPE("linear_backward");
     MultiplyGrads g = multiply_backward(input, weights, dy);
     return {g.dA, g.dB, sum_rows(dy)};
 }
 
 Matrix gelu_backward(const Matrix& x, const Matrix& dy) {
+    PROF_SCOPE("gelu_backward");
     require_same_shape(x, dy, "gelu_backward");
 
     // d/dx of 0.5 x (1 + tanh(u)),  u = k (x + c x^3)
-    const double k = std::sqrt(2.0 / 3.14159265358979323846);
-    const double c = 0.044715;
+    const Scalar k = static_cast<Scalar>(std::sqrt(2.0 / 3.14159265358979323846));
+    const Scalar c = static_cast<Scalar>(0.044715);
     Matrix dx(x.rows(), x.cols());
+    const Scalar* xs = x.data();
+    const Scalar* dys = dy.data();
+    Scalar* out = dx.data();
+    const std::size_t n = x.rows() * x.cols();
 
-    for (std::size_t i = 0; i < x.rows(); i++) {
-        for (std::size_t j = 0; j < x.cols(); j++) {
-            double v = x(i, j);
-            double t = std::tanh(k * (v + c * v * v * v));
-            double du = k * (1.0 + 3.0 * c * v * v);
-            double d = 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * du;
-            dx(i, j) = dy(i, j) * d;
-        }
+    for (std::size_t e = 0; e < n; e++) {
+        const Scalar v = xs[e];
+        const Scalar t = std::tanh(k * (v + c * v * v * v));
+        const Scalar du = k * (1 + 3 * c * v * v);
+        const Scalar d = Scalar(0.5) * (1 + t) + Scalar(0.5) * v * (1 - t * t) * du;
+        out[e] = dys[e] * d;
     }
 
     return dx;
@@ -133,6 +140,7 @@ Matrix gelu_backward(const Matrix& x, const Matrix& dy) {
 
 LayerNormGrads layer_norm_backward(const Matrix& x, const Matrix& gamma,
                                    const Matrix& dy, double eps) {
+    PROF_SCOPE("layer_norm_backward");
     require_same_shape(x, dy, "layer_norm_backward");
     if (gamma.rows() != 1 || gamma.cols() != x.cols()) {
         throw std::invalid_argument(
@@ -212,6 +220,7 @@ Matrix embed_backward(const Matrix& dy, const std::vector<std::size_t>& ids,
 }
 
 Matrix softmax_rows_backward(const Matrix& y, const Matrix& dy) {
+    PROF_SCOPE("softmax_rows_backward");
     require_same_shape(y, dy, "softmax_rows_backward");
 
     // dx_j = y_j * (dy_j - sum_k dy_k y_k), per row
@@ -284,6 +293,7 @@ MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
                                              const Matrix& Wk, const Matrix& Wv,
                                              const Matrix& Wo, std::size_t num_heads,
                                              const Matrix& dy) {
+    PROF_SCOPE("multi_head_attention_backward");
     const std::size_t d_model = X.cols();
     if (num_heads == 0 || d_model % num_heads != 0) {
         throw std::invalid_argument(
@@ -351,6 +361,7 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
                                                  const TransformerBlock& block,
                                                  std::size_t num_heads,
                                                  const Matrix& dy) {
+    PROF_SCOPE("transformer_block_backward");
     require_same_shape(x, dy, "transformer_block_backward");
 
     // Recompute the forward pass, keeping every intermediate:
@@ -397,6 +408,7 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
 
 GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
                  const Matrix& dlogits) {
+    PROF_SCOPE("gpt_backward");
     const GPTConfig& cfg = model.config;
     if (dlogits.rows() != ids.size() || dlogits.cols() != cfg.vocab_size) {
         throw std::invalid_argument(
