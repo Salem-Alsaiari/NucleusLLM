@@ -188,6 +188,61 @@ Matrix transpose(const Matrix& A) {
     return result;
 }
 
+// C += A B for row-major B (inner x m) and C (n x m). A is read as
+// A(i, k) = a[i * a_row_step + k * a_col_step], so the same code handles a
+// normal A (steps inner, 1) and a transposed one (steps 1, n) without copying.
+//
+// Register blocking: the result is computed in 4 x 16 tiles. A tile's 64 sums
+// stay in CPU registers for the whole k loop; each step loads 16 numbers of B
+// once and uses them for all 4 rows, and 4 numbers of A, each used for all 16
+// columns. The plain loop instead re-read and re-wrote a result row for every
+// k. Every C(i, j) still adds its k terms in order 0, 1, 2, ..., so results
+// are identical to the plain i-k-j loop.
+static void gemm_kernel(const Scalar* a, std::size_t a_row_step, std::size_t a_col_step,
+                        const Scalar* b, Scalar* c,
+                        std::size_t n, std::size_t inner, std::size_t m) {
+    constexpr std::size_t ROWS = 4;   // tile height
+    constexpr std::size_t COLS = 16;  // tile width: two AVX registers of floats
+
+    // Plain i-k-j loop for the leftover edges that don't fill a whole tile.
+    auto simple = [&](std::size_t i0, std::size_t i1, std::size_t j0, std::size_t j1) {
+        for (std::size_t i = i0; i < i1; i++) {
+            Scalar* c_row = c + i * m;
+            for (std::size_t k = 0; k < inner; k++) {
+                const Scalar av = a[i * a_row_step + k * a_col_step];
+                const Scalar* b_row = b + k * m;
+                for (std::size_t j = j0; j < j1; j++) c_row[j] += av * b_row[j];
+            }
+        }
+    };
+
+    const std::size_t n_tiled = n - n % ROWS;
+    const std::size_t m_tiled = m - m % COLS;
+
+    for (std::size_t i = 0; i < n_tiled; i += ROWS) {
+        for (std::size_t j = 0; j < m_tiled; j += COLS) {
+            Scalar acc[ROWS][COLS] = {};
+
+            for (std::size_t k = 0; k < inner; k++) {
+                const Scalar* b_row = b + k * m + j;
+                for (std::size_t r = 0; r < ROWS; r++) {
+                    const Scalar av = a[(i + r) * a_row_step + k * a_col_step];
+                    for (std::size_t col = 0; col < COLS; col++) {
+                        acc[r][col] += av * b_row[col];
+                    }
+                }
+            }
+
+            for (std::size_t r = 0; r < ROWS; r++) {
+                Scalar* c_row = c + (i + r) * m + j;
+                for (std::size_t col = 0; col < COLS; col++) c_row[col] += acc[r][col];
+            }
+        }
+        simple(i, i + ROWS, m_tiled, m);  // right edge of these rows
+    }
+    simple(n_tiled, n, 0, m);             // bottom rows
+}
+
 // Matrix multiplication
 Matrix multiply(const Matrix& A, const Matrix& B) {
     PROF_SCOPE("multiply");
@@ -199,38 +254,11 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
         );
     }
 
+    // Unchecked pointers are safe in the kernel: the shape check above plus
+    // its loop limits keep every index in range.
     Matrix result(A.rows(), B.cols());
-
-    const std::size_t n = A.rows();
-    const std::size_t inner = A.cols();
-    const std::size_t m = B.cols();
-
-    const Scalar* a_data = A.data();
-    const Scalar* b_data = B.data();
-    Scalar* out_data = result.data();
-
-    // i-k-j order: the inner loop walks B and result along a row, which is
-    // contiguous in memory, so the CPU cache is used well. Same sums as i-j-k.
-    // Unchecked pointers are safe here: the shape check above plus these loop
-    // limits keep every index in range (asserted in debug/check builds).
-    for (std::size_t i = 0; i < n; i++) {
-
-        Scalar* out_row = out_data + i * m;
-
-        for (std::size_t k = 0; k < inner; k++) {
-
-            assert(i * inner + k < n * inner && k * m + m <= inner * m);
-
-            const Scalar a = a_data[i * inner + k];
-            const Scalar* b_row = b_data + k * m;
-
-            for (std::size_t j = 0; j < m; j++) {
-
-                out_row[j] += a * b_row[j];
-            }
-        }
-    }
-
+    gemm_kernel(A.data(), A.cols(), 1, B.data(), result.data(),
+                A.rows(), A.cols(), B.cols());
     return result;
 }
 
@@ -243,32 +271,11 @@ Matrix multiply_at(const Matrix& A, const Matrix& B) {
         );
     }
 
-    // result = A^T B: (n x inner) times (inner x m), where A is inner x n.
-    const std::size_t inner = A.rows();
-    const std::size_t n = A.cols();
-    const std::size_t m = B.cols();
-    Matrix result(n, m);
-
-    const Scalar* a_data = A.data();
-    const Scalar* b_data = B.data();
-    Scalar* out_data = result.data();
-
-    // Same i-k-j order as multiply, reading A^T(i, k) = A(k, i) straight
-    // from A. The sums happen in the same order, so the result is identical
-    // to multiply(transpose(A), B).
-    for (std::size_t i = 0; i < n; i++) {
-        Scalar* out_row = out_data + i * m;
-
-        for (std::size_t k = 0; k < inner; k++) {
-            const Scalar a = a_data[k * n + i];
-            const Scalar* b_row = b_data + k * m;
-
-            for (std::size_t j = 0; j < m; j++) {
-                out_row[j] += a * b_row[j];
-            }
-        }
-    }
-
+    // result = A^T B, where A is inner x n: A^T(i, k) = A(k, i) sits at
+    // k * n + i, so the steps are 1 (rows of A^T) and n (columns of A^T).
+    Matrix result(A.cols(), B.cols());
+    gemm_kernel(A.data(), 1, A.cols(), B.data(), result.data(),
+                A.cols(), A.rows(), B.cols());
     return result;
 }
 
@@ -281,42 +288,29 @@ Matrix multiply_bt(const Matrix& A, const Matrix& B) {
         );
     }
 
-    // result = A B^T: (n x inner) times (inner x m), where B is m x inner.
-    const std::size_t n = A.rows();
+    // result = A B^T. The kernel needs its B rows contiguous, so first copy B
+    // into transposed order ("packing", as math libraries call it). That's
+    // a small cost next to the multiply itself.
     const std::size_t inner = A.cols();
     const std::size_t m = B.rows();
-    Matrix result(n, m);
-
-    const Scalar* a_data = A.data();
-    const Scalar* b_data = B.data();
-    Scalar* out_data = result.data();
-
-    // Each result(i, j) is the dot product of row i of A and row j of B,
-    // both contiguous in memory. Eight separate running sums let the
-    // compiler use SIMD; a single sum would make every addition wait for the
-    // one before. (So the rounding differs slightly from multiply.)
-    for (std::size_t i = 0; i < n; i++) {
-        const Scalar* a_row = a_data + i * inner;
-
-        for (std::size_t j = 0; j < m; j++) {
-            const Scalar* b_row = b_data + j * inner;
-            Scalar acc[8] = {};
-            std::size_t k = 0;
-
-            for (; k + 8 <= inner; k += 8) {
-                for (std::size_t l = 0; l < 8; l++) {
-                    acc[l] += a_row[k + l] * b_row[k + l];
-                }
+    const Scalar* b = B.data();
+    // Copied in 16 x 16 blocks: a plain row-by-row transpose jumps a whole
+    // row ahead on every write, which misses the cache; within a block both
+    // the reads and the writes stay in a small patch of memory.
+    constexpr std::size_t BLOCK = 16;
+    std::vector<Scalar> packed(inner * m);
+    for (std::size_t j0 = 0; j0 < m; j0 += BLOCK) {
+        const std::size_t j1 = std::min(j0 + BLOCK, m);
+        for (std::size_t k0 = 0; k0 < inner; k0 += BLOCK) {
+            const std::size_t k1 = std::min(k0 + BLOCK, inner);
+            for (std::size_t j = j0; j < j1; j++) {
+                for (std::size_t k = k0; k < k1; k++) packed[k * m + j] = b[j * inner + k];
             }
-
-            Scalar sum = 0;
-            for (std::size_t l = 0; l < 8; l++) sum += acc[l];
-            for (; k < inner; k++) sum += a_row[k] * b_row[k];
-
-            out_data[i * m + j] = sum;
         }
     }
 
+    Matrix result(A.rows(), m);
+    gemm_kernel(A.data(), inner, 1, packed.data(), result.data(), A.rows(), inner, m);
     return result;
 }
 

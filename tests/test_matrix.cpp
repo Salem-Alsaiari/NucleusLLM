@@ -164,6 +164,30 @@ int main() {
         assert(bt.rows() == 6 && bt.cols() == 3);
         assert(near(bt, multiply(R, transpose(S))));
     }
+    // Sizes around the kernel's 4 x 16 tiles: exact tiles, one short, one
+    // past, and leftover rows and columns together. Checked against a plain
+    // triple loop that doesn't share any code with the kernel.
+    auto reference = [](const Matrix& X, const Matrix& Y) {
+        Matrix Z(X.rows(), Y.cols());
+        for (std::size_t i = 0; i < X.rows(); i++)
+            for (std::size_t j = 0; j < Y.cols(); j++) {
+                double sum = 0.0;
+                for (std::size_t k = 0; k < X.cols(); k++) sum += X(i, k) * Y(k, j);
+                Z(i, j) = static_cast<Scalar>(sum);
+            }
+        return Z;
+    };
+    struct Size { std::size_t n, inner, m; };
+    for (Size sz : {Size{4, 1, 16}, Size{3, 5, 15}, Size{5, 7, 17}, Size{8, 13, 32},
+                    Size{9, 20, 37}, Size{1, 1, 1}, Size{12, 64, 48}}) {
+        Matrix X = Matrix::random(sz.n, sz.inner, trng, 1.0);
+        Matrix Y = Matrix::random(sz.inner, sz.m, trng, 1.0);
+        Matrix ref = reference(X, Y);
+        assert(near(multiply(X, Y), ref));
+        assert(near(multiply_at(transpose(X), Y), ref));
+        assert(near(multiply_bt(X, transpose(Y)), ref));
+    }
+
     assert(throws([&] { multiply_at(Matrix(2, 3), Matrix(3, 2)); }));
     assert(throws([&] { multiply_bt(Matrix(2, 3), Matrix(3, 2)); }));
 
