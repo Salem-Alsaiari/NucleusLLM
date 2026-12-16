@@ -31,7 +31,7 @@ TEST_SRC = $(wildcard tests/*.cpp)
 TEST_BINS = $(patsubst tests/%.cpp,$(BUILD)/%.exe,$(TEST_SRC))
 LIB_OBJ = $(filter-out $(BUILD)/main.o,$(OBJ))
 
-.PHONY: all run test release check clean
+.PHONY: all run test release check train generate clean
 
 all: $(TARGET)
 
@@ -56,6 +56,14 @@ $(BUILD)/%.exe: tests/%.cpp $(LIB_OBJ)
 # Optimized build of the program
 release:
 	$(MAKE) MODE=release all
+
+# Build the optimized program, then train or generate. Extra options go in
+# ARGS, e.g.  make train ARGS="data/names.txt 5000"
+train: release
+	./build/release/tinyllm.exe train $(ARGS)
+
+generate: release
+	./build/release/tinyllm.exe generate $(ARGS)
 
 # Tests with undefined-behavior and std-library bounds checks
 check:

@@ -4,6 +4,7 @@
 #include "matrix.h"
 
 #include <cstddef>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -88,5 +89,17 @@ Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids);
 // gradients and optimizer state can be walked side by side.
 std::vector<Matrix*> parameters(GPT& model);
 std::vector<const Matrix*> parameters(const GPT& model);
+
+// Continues prompt (token ids, at least one) by up to num_tokens sampled
+// tokens and returns prompt + new tokens. If stop_token is given, generation
+// ends right after the model produces it (it is included in the result), so
+// the model decides where the text ends; num_tokens is then just a limit. Each step feeds the last max_seq_len tokens
+// to the model and samples from softmax(logits / temperature) of the last
+// row. temperature 0 always takes the most likely token; lower values are
+// safer and more repetitive, higher values more varied.
+std::vector<std::size_t> generate(const GPT& model, std::vector<std::size_t> prompt,
+                                  std::size_t num_tokens, std::mt19937& rng,
+                                  double temperature = 1.0,
+                                  std::optional<std::size_t> stop_token = std::nullopt);
 
 #endif

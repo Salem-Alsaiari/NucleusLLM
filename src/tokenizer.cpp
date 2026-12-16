@@ -22,6 +22,10 @@ std::size_t CharTokenizer::vocab_size() const {
     return chars_.size();
 }
 
+const std::string& CharTokenizer::vocabulary() const {
+    return chars_;
+}
+
 std::vector<std::size_t> CharTokenizer::encode(const std::string& text) const {
     std::vector<std::size_t> ids;
     ids.reserve(text.size());

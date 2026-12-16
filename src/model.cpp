@@ -1,5 +1,6 @@
 #include "model.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -193,4 +194,49 @@ std::vector<const Matrix*> parameters(const GPT& model) {
     // Same list; the const_cast is safe because we only hand out const pointers.
     std::vector<Matrix*> params = parameters(const_cast<GPT&>(model));
     return std::vector<const Matrix*>(params.begin(), params.end());
+}
+
+std::vector<std::size_t> generate(const GPT& model, std::vector<std::size_t> prompt,
+                                  std::size_t num_tokens, std::mt19937& rng,
+                                  double temperature,
+                                  std::optional<std::size_t> stop_token) {
+    if (prompt.empty()) {
+        throw std::invalid_argument("generate: prompt must have at least one token.");
+    }
+    if (temperature < 0.0) {
+        throw std::invalid_argument("generate: temperature can't be negative.");
+    }
+
+    const std::size_t max_len = model.config.max_seq_len;
+
+    for (std::size_t step = 0; step < num_tokens; step++) {
+        std::size_t start = prompt.size() > max_len ? prompt.size() - max_len : 0;
+        std::vector<std::size_t> context(prompt.begin() + start, prompt.end());
+
+        Matrix logits = gpt_forward(model, context);
+        std::size_t last = logits.rows() - 1;
+        std::size_t vocab = logits.cols();
+
+        std::size_t next = 0;
+        if (temperature == 0.0) {
+            for (std::size_t j = 1; j < vocab; j++) {
+                if (logits(last, j) > logits(last, next)) next = j;
+            }
+        } else {
+            Matrix scaled(1, vocab);
+            for (std::size_t j = 0; j < vocab; j++) {
+                scaled(0, j) = logits(last, j) / temperature;
+            }
+            Matrix probs = softmax_rows(scaled);
+            std::vector<double> weights(vocab);
+            for (std::size_t j = 0; j < vocab; j++) weights[j] = probs(0, j);
+            std::discrete_distribution<std::size_t> pick(weights.begin(), weights.end());
+            next = pick(rng);
+        }
+
+        prompt.push_back(next);
+        if (stop_token && next == *stop_token) break;
+    }
+
+    return prompt;
 }
