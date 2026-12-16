@@ -36,11 +36,21 @@ const std::size_t MAX_MESSAGE_CHARS = 100;  // safety limit per message
 static double estimate_loss(const GPT& model, const std::vector<std::size_t>& data,
                             std::mt19937& rng) {
     const std::size_t seq_len = model.config.max_seq_len;
-    double total = 0.0;
+
+    // Same pattern as the training batch: draw on this thread, run the
+    // windows in parallel, add up in a fixed order.
+    std::vector<Window> windows;
     for (std::size_t k = 0; k < EVAL_WINDOWS; k++) {
-        Window w = random_window(data, seq_len, rng);
-        total += cross_entropy(gpt_forward(model, w.ids), w.targets);
+        windows.push_back(random_window(data, seq_len, rng));
     }
+    std::vector<double> losses(windows.size());
+    #pragma omp parallel for
+    for (std::ptrdiff_t k = 0; k < static_cast<std::ptrdiff_t>(windows.size()); k++) {
+        losses[k] = cross_entropy(gpt_forward(model, windows[k].ids), windows[k].targets);
+    }
+
+    double total = 0.0;
+    for (double loss : losses) total += loss;
     return total / static_cast<double>(EVAL_WINDOWS);
 }
 
