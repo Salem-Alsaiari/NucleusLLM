@@ -55,11 +55,18 @@ AttentionGrads attention_backward(const Matrix& X, const Matrix& Wq,
                                   const Matrix& dy);
 
 // y = multi_head_attention(X, Wq, Wk, Wv, Wo, num_heads)
+// The first form reruns the forward pass; the second reuses the activations
+// multi_head_attention_forward saved (what training uses). Same for the
+// block and GPT backward passes below.
 struct MultiHeadGrads { Matrix dX, dWq, dWk, dWv, dWo; };
 MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
                                              const Matrix& Wk, const Matrix& Wv,
                                              const Matrix& Wo, std::size_t num_heads,
                                              const Matrix& dy);
+MultiHeadGrads multi_head_attention_backward(const AttentionCache& cache,
+                                             const Matrix& Wq, const Matrix& Wk,
+                                             const Matrix& Wv, const Matrix& Wo,
+                                             std::size_t num_heads, const Matrix& dy);
 
 // y = transformer_block(x, block, num_heads). The gradients for the
 // block's weights come back in a TransformerBlock, so every weight's
@@ -69,11 +76,16 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
                                                  const TransformerBlock& block,
                                                  std::size_t num_heads,
                                                  const Matrix& dy);
+TransformerBlockGrads transformer_block_backward(const BlockCache& cache,
+                                                 const TransformerBlock& block,
+                                                 std::size_t num_heads,
+                                                 const Matrix& dy);
 
 // logits = gpt_forward(model, ids). Returns every weight's gradient in a
 // GPT with the same shapes (grads.W_out is dLoss/dW_out, and so on).
 GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
                  const Matrix& dlogits);
+GPT gpt_backward(const GPT& model, const GPTCache& cache, const Matrix& dlogits);
 
 // One training step's worth of math: forward, cross-entropy against
 // targets (the next token for each position), and all gradients.

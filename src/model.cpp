@@ -5,18 +5,21 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Causal attention on already-projected Q, K, V (one head).
-static Matrix attend(const Matrix& Q, const Matrix& K, const Matrix& V) {
+Matrix attention_weights(const Matrix& Q, const Matrix& K) {
     // Dividing by sqrt(d_head) keeps scores from growing with the head size,
     // which would make softmax put nearly all weight on one token.
     double d_head = static_cast<double>(Q.cols());
     Matrix scores = scale(multiply(Q, transpose(K)), 1.0 / std::sqrt(d_head));
 
-    Matrix weights = softmax_rows(causal_mask(scores));
+    return softmax_rows(causal_mask(scores));
+}
 
-    return multiply(weights, V);
+static Matrix attend(const Matrix& Q, const Matrix& K, const Matrix& V) {
+    return multiply(attention_weights(Q, K), V);
 }
 
 Matrix attention(const Matrix& X, const Matrix& Wq,
@@ -34,6 +37,12 @@ Matrix attention(const Matrix& X, const Matrix& Wq,
 Matrix multi_head_attention(const Matrix& X, const Matrix& Wq,
                             const Matrix& Wk, const Matrix& Wv,
                             const Matrix& Wo, std::size_t num_heads) {
+    return multi_head_attention_forward(X, Wq, Wk, Wv, Wo, num_heads).out;
+}
+
+AttentionCache multi_head_attention_forward(const Matrix& X, const Matrix& Wq,
+                                            const Matrix& Wk, const Matrix& Wv,
+                                            const Matrix& Wo, std::size_t num_heads) {
     PROF_SCOPE("multi_head_attention");
     const std::size_t d_model = X.cols();
 
@@ -60,17 +69,21 @@ Matrix multi_head_attention(const Matrix& X, const Matrix& Wq,
     Matrix V = multiply(X, Wv);
 
     const std::size_t d_head = d_model / num_heads;
-    std::vector<Matrix> heads;
+    std::vector<Matrix> P, heads;
+    P.reserve(num_heads);
     heads.reserve(num_heads);
 
     for (std::size_t h = 0; h < num_heads; h++) {
         std::size_t start = h * d_head;
-        heads.push_back(attend(slice_cols(Q, start, d_head),
-                               slice_cols(K, start, d_head),
-                               slice_cols(V, start, d_head)));
+        P.push_back(attention_weights(slice_cols(Q, start, d_head),
+                                      slice_cols(K, start, d_head)));
+        heads.push_back(multiply(P.back(), slice_cols(V, start, d_head)));
     }
 
-    return multiply(concat_cols(heads), Wo);
+    Matrix joined = concat_cols(heads);
+    Matrix out = multiply(joined, Wo);
+    return {X, std::move(Q), std::move(K), std::move(V),
+            std::move(P), std::move(joined), std::move(out)};
 }
 
 TransformerBlock::TransformerBlock(std::size_t d_model)
@@ -105,6 +118,11 @@ Matrix feed_forward(const Matrix& x, const Matrix& W1, const Matrix& b1,
 
 Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
                          std::size_t num_heads) {
+    return transformer_block_forward(x, block, num_heads).out;
+}
+
+BlockCache transformer_block_forward(const Matrix& x, const TransformerBlock& block,
+                                     std::size_t num_heads) {
     PROF_SCOPE("transformer_block");
     if (x.cols() != block.d_model()) {
         throw std::invalid_argument(
@@ -114,12 +132,19 @@ Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
         );
     }
 
-    Matrix h = x + multi_head_attention(
+    AttentionCache attn = multi_head_attention_forward(
         layer_norm(x, block.ln1_gamma, block.ln1_beta),
         block.Wq, block.Wk, block.Wv, block.Wo, num_heads);
+    Matrix h = x + attn.out;
 
-    return h + feed_forward(layer_norm(h, block.ln2_gamma, block.ln2_beta),
-                            block.W1, block.b1, block.W2, block.b2);
+    // Same as feed_forward, keeping the intermediates.
+    Matrix c = layer_norm(h, block.ln2_gamma, block.ln2_beta);
+    Matrix f1 = linear(c, block.W1, block.b1);
+    Matrix g = gelu(f1);
+    Matrix out = h + linear(g, block.W2, block.b2);
+
+    return {x, std::move(attn), std::move(h), std::move(c),
+            std::move(f1), std::move(g), std::move(out)};
 }
 
 static const GPTConfig& validated(const GPTConfig& config) {
@@ -158,6 +183,10 @@ GPT GPT::random(const GPTConfig& config, std::mt19937& rng, double stddev) {
 }
 
 Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids) {
+    return gpt_forward_cached(model, ids).logits;
+}
+
+GPTCache gpt_forward_cached(const GPT& model, const std::vector<std::size_t>& ids) {
     PROF_SCOPE("gpt_forward");
     if (ids.empty() || ids.size() > model.config.max_seq_len) {
         throw std::invalid_argument(
@@ -170,13 +199,16 @@ Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids) {
     Matrix x = embed(model.token_emb, ids) +
                slice_rows(model.pos_emb, 0, ids.size());
 
+    std::vector<BlockCache> blocks;
+    blocks.reserve(model.blocks.size());
     for (const TransformerBlock& block : model.blocks) {
-        x = transformer_block(x, block, model.config.num_heads);
+        blocks.push_back(transformer_block_forward(x, block, model.config.num_heads));
+        x = blocks.back().out;
     }
 
-    x = layer_norm(x, model.lnf_gamma, model.lnf_beta);
-
-    return multiply(x, model.W_out);
+    Matrix xf = layer_norm(x, model.lnf_gamma, model.lnf_beta);
+    Matrix logits = multiply(xf, model.W_out);
+    return {ids, std::move(blocks), std::move(x), std::move(xf), std::move(logits)};
 }
 
 std::vector<Matrix*> parameters(GPT& model) {

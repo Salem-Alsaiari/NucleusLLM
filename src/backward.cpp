@@ -238,15 +238,14 @@ Matrix softmax_rows_backward(const Matrix& y, const Matrix& dy) {
     return dx;
 }
 
-// Backward of one causal attention head on already-projected Q, K, V
-// (the same steps as attend() in model.cpp).
+// Backward of one causal attention head on already-projected Q, K, V,
+// where P = attention_weights(Q, K) was saved by the forward pass.
 struct AttendGrads { Matrix dQ, dK, dV; };
 
 static AttendGrads attend_backward(const Matrix& Q, const Matrix& K,
-                                   const Matrix& V, const Matrix& dy) {
-    // Recompute the forward pass.
+                                   const Matrix& V, const Matrix& P,
+                                   const Matrix& dy) {
     const double s = 1.0 / std::sqrt(static_cast<double>(Q.cols()));
-    Matrix P = softmax_rows(causal_mask(scale(multiply(Q, transpose(K)), s)));
 
     // out = P V
     Matrix dP = multiply(dy, transpose(V));
@@ -276,7 +275,7 @@ AttentionGrads attention_backward(const Matrix& X, const Matrix& Wq,
         );
     }
 
-    AttendGrads g = attend_backward(Q, K, V, dy);
+    AttendGrads g = attend_backward(Q, K, V, attention_weights(Q, K), dy);
 
     // Q = X Wq etc.; X feeds all three, so its gradient is the sum.
     Matrix dX = multiply(g.dQ, transpose(Wq)) +
@@ -293,9 +292,19 @@ MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
                                              const Matrix& Wk, const Matrix& Wv,
                                              const Matrix& Wo, std::size_t num_heads,
                                              const Matrix& dy) {
+    return multi_head_attention_backward(
+        multi_head_attention_forward(X, Wq, Wk, Wv, Wo, num_heads),
+        Wq, Wk, Wv, Wo, num_heads, dy);
+}
+
+MultiHeadGrads multi_head_attention_backward(const AttentionCache& cache,
+                                             const Matrix& Wq, const Matrix& Wk,
+                                             const Matrix& Wv, const Matrix& Wo,
+                                             std::size_t num_heads, const Matrix& dy) {
     PROF_SCOPE("multi_head_attention_backward");
+    const Matrix& X = cache.X;
     const std::size_t d_model = X.cols();
-    if (num_heads == 0 || d_model % num_heads != 0) {
+    if (num_heads == 0 || d_model % num_heads != 0 || cache.P.size() != num_heads) {
         throw std::invalid_argument(
             "multi_head_attention_backward: d_model " + std::to_string(d_model) +
             " must divide evenly by num_heads " + std::to_string(num_heads) + "."
@@ -308,26 +317,13 @@ MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
         );
     }
 
-    // Recompute the forward pass up to the joined heads.
-    Matrix Q = multiply(X, Wq);
-    Matrix K = multiply(X, Wk);
-    Matrix V = multiply(X, Wv);
+    const Matrix& Q = cache.Q;
+    const Matrix& K = cache.K;
+    const Matrix& V = cache.V;
     const std::size_t d_head = d_model / num_heads;
 
-    std::vector<Matrix> heads;
-    heads.reserve(num_heads);
-    for (std::size_t h = 0; h < num_heads; h++) {
-        std::size_t start = h * d_head;
-        Matrix Qh = slice_cols(Q, start, d_head);
-        Matrix Kh = slice_cols(K, start, d_head);
-        Matrix P = softmax_rows(causal_mask(scale(
-            multiply(Qh, transpose(Kh)), 1.0 / std::sqrt(static_cast<double>(d_head)))));
-        heads.push_back(multiply(P, slice_cols(V, start, d_head)));
-    }
-    Matrix joined = concat_cols(heads);
-
     // out = joined Wo
-    Matrix dWo = multiply(transpose(joined), dy);
+    Matrix dWo = multiply(transpose(cache.joined), dy);
     Matrix djoined = multiply(dy, transpose(Wo));
 
     // Backward of concat is slicing; backward of slicing is concat.
@@ -337,6 +333,7 @@ MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
         AttendGrads g = attend_backward(slice_cols(Q, start, d_head),
                                         slice_cols(K, start, d_head),
                                         slice_cols(V, start, d_head),
+                                        cache.P[h],
                                         slice_cols(djoined, start, d_head));
         dQs.push_back(g.dQ);
         dKs.push_back(g.dK);
@@ -361,18 +358,23 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
                                                  const TransformerBlock& block,
                                                  std::size_t num_heads,
                                                  const Matrix& dy) {
-    PROF_SCOPE("transformer_block_backward");
-    require_same_shape(x, dy, "transformer_block_backward");
+    return transformer_block_backward(transformer_block_forward(x, block, num_heads),
+                                      block, num_heads, dy);
+}
 
-    // Recompute the forward pass, keeping every intermediate:
-    //   a = ln1(x);  h = x + mha(a)
-    //   c = ln2(h);  f1 = c W1 + b1;  g = gelu(f1);  out = h + g W2 + b2
-    Matrix a = layer_norm(x, block.ln1_gamma, block.ln1_beta);
-    Matrix h = x + multi_head_attention(a, block.Wq, block.Wk, block.Wv,
-                                        block.Wo, num_heads);
-    Matrix c = layer_norm(h, block.ln2_gamma, block.ln2_beta);
-    Matrix f1 = linear(c, block.W1, block.b1);
-    Matrix g = gelu(f1);
+TransformerBlockGrads transformer_block_backward(const BlockCache& cache,
+                                                 const TransformerBlock& block,
+                                                 std::size_t num_heads,
+                                                 const Matrix& dy) {
+    PROF_SCOPE("transformer_block_backward");
+    require_same_shape(cache.x, dy, "transformer_block_backward");
+
+    // Activations saved by transformer_block_forward (see BlockCache).
+    const Matrix& x = cache.x;
+    const Matrix& h = cache.h;
+    const Matrix& c = cache.c;
+    const Matrix& f1 = cache.f1;
+    const Matrix& g = cache.g;
 
     TransformerBlock grads(x.cols());
 
@@ -393,7 +395,7 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
 
     // h = x + mha(a): same pattern again.
     MultiHeadGrads mh = multi_head_attention_backward(
-        a, block.Wq, block.Wk, block.Wv, block.Wo, num_heads, dh);
+        cache.attn, block.Wq, block.Wk, block.Wv, block.Wo, num_heads, dh);
     grads.Wq = mh.dWq;
     grads.Wk = mh.dWk;
     grads.Wv = mh.dWv;
@@ -408,8 +410,17 @@ TransformerBlockGrads transformer_block_backward(const Matrix& x,
 
 GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
                  const Matrix& dlogits) {
+    // gpt_forward_cached checks the ids and sequence length.
+    return gpt_backward(model, gpt_forward_cached(model, ids), dlogits);
+}
+
+GPT gpt_backward(const GPT& model, const GPTCache& cache, const Matrix& dlogits) {
     PROF_SCOPE("gpt_backward");
     const GPTConfig& cfg = model.config;
+    const std::vector<std::size_t>& ids = cache.ids;
+    if (cache.blocks.size() != model.blocks.size()) {
+        throw std::invalid_argument("gpt_backward: cache doesn't match the model's layers.");
+    }
     if (dlogits.rows() != ids.size() || dlogits.cols() != cfg.vocab_size) {
         throw std::invalid_argument(
             "gpt_backward: dlogits must be " + std::to_string(ids.size()) + "x" +
@@ -417,16 +428,8 @@ GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
         );
     }
 
-    // Recompute the forward pass, keeping each block's input.
-    // (gpt_forward checks the ids and sequence length.)
-    std::vector<Matrix> block_inputs;
-    block_inputs.reserve(model.blocks.size());
-    Matrix x = embed(model.token_emb, ids) + slice_rows(model.pos_emb, 0, ids.size());
-    for (const TransformerBlock& block : model.blocks) {
-        block_inputs.push_back(x);
-        x = transformer_block(x, block, cfg.num_heads);
-    }
-    Matrix xf = layer_norm(x, model.lnf_gamma, model.lnf_beta);
+    const Matrix& x = cache.x;
+    const Matrix& xf = cache.xf;
 
     GPT grads(cfg);
 
@@ -442,7 +445,7 @@ GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
     // Blocks in reverse order, each passing its dx to the one before.
     for (std::size_t l = model.blocks.size(); l-- > 0;) {
         TransformerBlockGrads bg = transformer_block_backward(
-            block_inputs[l], model.blocks[l], cfg.num_heads, dx);
+            cache.blocks[l], model.blocks[l], cfg.num_heads, dx);
         grads.blocks[l] = bg.dblock;
         dx = bg.dx;
     }
@@ -463,7 +466,8 @@ GPT gpt_backward(const GPT& model, const std::vector<std::size_t>& ids,
 LossAndGrads gpt_loss_and_grads(const GPT& model,
                                 const std::vector<std::size_t>& ids,
                                 const std::vector<std::size_t>& targets) {
-    Matrix logits = gpt_forward(model, ids);
-    double loss = cross_entropy(logits, targets);
-    return {loss, gpt_backward(model, ids, cross_entropy_backward(logits, targets))};
+    // One forward pass; the backward pass reuses its saved activations.
+    GPTCache cache = gpt_forward_cached(model, ids);
+    double loss = cross_entropy(cache.logits, targets);
+    return {loss, gpt_backward(model, cache, cross_entropy_backward(cache.logits, targets))};
 }
