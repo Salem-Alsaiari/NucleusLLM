@@ -77,6 +77,35 @@ int main() {
     opt.set_learning_rate(0.005);
     assert(opt.learning_rate() == 0.005);
 
+    // ---- lr_schedule ----
+    // 10 warmup steps up to 1.0, then cosine down to 0.1 at step 110.
+    assert(near(lr_schedule(1, 110, 1.0, 10), 0.1));
+    assert(near(lr_schedule(5, 110, 1.0, 10), 0.5));
+    assert(near(lr_schedule(10, 110, 1.0, 10), 1.0));    // peak
+    assert(near(lr_schedule(60, 110, 1.0, 10), 0.55));   // halfway: (1 + 0.1) / 2
+    assert(near(lr_schedule(110, 110, 1.0, 10), 0.1));   // last step: min_ratio
+    for (std::size_t s = 11; s < 110; s++) {             // decay never goes up
+        assert(lr_schedule(s + 1, 110, 1.0, 10) <= lr_schedule(s, 110, 1.0, 10));
+    }
+    assert(near(lr_schedule(3, 3, 1.0, 100), 1.0));      // warmup capped at the run
+    assert(throws([] { lr_schedule(0, 10, 1.0, 2); }));
+    assert(throws([] { lr_schedule(11, 10, 1.0, 2); }));
+
+    // ---- clip_grad_norm ----
+    {
+        GPTConfig small{3, 2, 1, 1, 2};
+        GPT g(small);
+        for (Matrix* p : parameters(g)) *p = Matrix(p->rows(), p->cols());
+        g.W_out(0, 0) = 3.0;
+        g.token_emb(1, 1) = 4.0;                         // overall norm 5
+        GPT kept = g;
+        assert(near(clip_grad_norm(kept, 10.0), 5.0));   // under the limit: unchanged
+        assert(kept.W_out(0, 0) == 3.0f && kept.token_emb(1, 1) == 4.0f);
+        assert(near(clip_grad_norm(g, 1.0), 5.0));       // over: scaled to norm 1
+        assert(near(g.W_out(0, 0), 0.6) && near(g.token_emb(1, 1), 0.8));
+        assert(throws([&] { clip_grad_norm(g, 0.0); }));
+    }
+
     std::cout << "All optimizer tests passed (loss " << first_loss
               << " -> " << last_loss << ").\n";
     return 0;

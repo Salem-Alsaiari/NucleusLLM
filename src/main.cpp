@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -23,7 +24,9 @@ struct TrainOptions {
     std::size_t num_layers = 2;
     std::size_t seq_len = 16;       // context length in tokens
     std::size_t batch_size = 8;     // windows averaged per step
-    double learning_rate = 3e-3;
+    double learning_rate = 3e-3;    // peak, reached after warmup
+    std::size_t warmup = 100;       // steps of linear warmup (capped at the run length)
+    double clip = 1.0;              // max gradient norm
 };
 
 const std::size_t EVAL_EVERY = 100;   // steps between progress reports
@@ -78,7 +81,10 @@ static void train(const std::string& path, std::size_t steps,
     std::cout << "Model: " << num_params << " weights (d_model " << opt.d_model
               << ", " << opt.num_layers << " layers, " << opt.num_heads << " heads), "
               << steps << " steps of " << opt.batch_size << " x " << opt.seq_len
-              << " tokens, learning rate " << opt.learning_rate << "\n\n";
+              << " tokens\nLearning rate: warmup " << std::min(opt.warmup, steps)
+              << " steps to " << opt.learning_rate << ", cosine decay to "
+              << opt.learning_rate * 0.1 << "; gradient norm clipped at " << opt.clip
+              << "\n\n";
 
     auto start = std::chrono::steady_clock::now();
 
@@ -87,8 +93,12 @@ static void train(const std::string& path, std::size_t steps,
         // loss is their average). One tall batch means big multiplies, which
         // the kernel splits across threads.
         Window batch = random_batch(data.train, opt.seq_len, opt.batch_size, rng);
-        adam.step(model, gpt_loss_and_grads(model, batch.ids, batch.targets,
-                                            opt.batch_size).grads);
+        GPT grads = gpt_loss_and_grads(model, batch.ids, batch.targets,
+                                       opt.batch_size).grads;
+        const double grad_norm = clip_grad_norm(grads, opt.clip);
+        const double lr = lr_schedule(step, steps, opt.learning_rate, opt.warmup);
+        adam.set_learning_rate(lr);
+        adam.step(model, grads);
 
         if (step % EVAL_EVERY == 0 || step == 1 || step == steps) {
             double seconds = std::chrono::duration<double>(
@@ -96,6 +106,7 @@ static void train(const std::string& path, std::size_t steps,
             std::cout << "step " << step
                       << "  train loss " << estimate_loss(model, data.train, rng)
                       << "  held-out loss " << estimate_loss(model, data.val, rng)
+                      << "  lr " << lr << "  grad norm " << grad_norm
                       << "  (" << seconds << " s)\n";
         }
     }
@@ -188,6 +199,8 @@ static std::vector<std::string> take_train_options(const std::vector<std::string
         else if (a == "--seq-len") opt.seq_len = parse_count(v, a);
         else if (a == "--batch") opt.batch_size = parse_count(v, a);
         else if (a == "--lr") opt.learning_rate = parse_positive(v, a);
+        else if (a == "--warmup") opt.warmup = parse_count(v, a);
+        else if (a == "--clip") opt.clip = parse_positive(v, a);
         else throw std::invalid_argument("unknown option " + a + ".");
     }
     return rest;
@@ -204,6 +217,9 @@ static void print_usage() {
               << "                          --seq-len N (" << d.seq_len
               << ")  --batch N (" << d.batch_size << ")  --lr X (" << d.learning_rate
               << ")\n"
+              << "                          --warmup N (" << d.warmup << ")  --clip X ("
+              << d.clip << ")\n"
+              << "      the learning rate warms up to --lr, then decays to a tenth of it\n"
               << "  tinyllm generate [model file] [count] [temperature] [prompt]\n"
               << "      defaults: " << DEFAULT_MODEL << " 10 0.8 (no prompt)\n";
 }

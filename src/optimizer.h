@@ -29,4 +29,21 @@ public:
     void set_learning_rate(double lr);
 };
 
+// Learning rate for step (1-based) of total_steps, the schedule GPT-style
+// models train with:
+//   warmup: rises linearly from max_lr / warmup_steps to max_lr over the
+//           first warmup_steps steps, so the big, random early gradients of
+//           a fresh model can't throw it far off course;
+//   decay:  then follows half a cosine wave down to min_ratio * max_lr at
+//           the last step, so late steps make small, fine adjustments
+//           instead of bouncing around the minimum.
+double lr_schedule(std::size_t step, std::size_t total_steps, double max_lr,
+                   std::size_t warmup_steps, double min_ratio = 0.1);
+
+// If the gradient's overall size (the square root of the sum of every
+// squared entry, over all weights) is above max_norm, scales every gradient
+// down so it is exactly max_norm. The direction stays the same; only a rare
+// huge step is shortened. Returns the size before clipping.
+double clip_grad_norm(GPT& grads, double max_norm);
+
 #endif
