@@ -4,11 +4,15 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
-// Version 2 stores float values; version 1 (doubles) is rejected with a hint.
-static const char MAGIC[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '2'};
+// Version 3 adds the tokenizer's BPE merges. Version 2 (same, without
+// merges) still loads, as a character tokenizer; version 1 (doubles) is
+// rejected with a hint.
+static const char MAGIC[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '3'};
+static const char MAGIC_V2[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '2'};
 static const char OLD_MAGIC[8] = {'N', 'U', 'C', 'L', 'E', 'U', 'S', '1'};
 
 static void write_u64(std::ofstream& out, std::uint64_t value) {
@@ -24,7 +28,7 @@ static std::uint64_t read_u64(std::ifstream& in, const std::string& path) {
 }
 
 void save_checkpoint(const std::string& path, const GPT& model,
-                     const CharTokenizer& tokenizer) {
+                     const Tokenizer& tokenizer) {
     const GPTConfig& cfg = model.config;
     if (tokenizer.vocab_size() != cfg.vocab_size) {
         throw std::invalid_argument(
@@ -53,9 +57,14 @@ void save_checkpoint(const std::string& path, const GPT& model,
             write_u64(out, v);
         }
 
-        const std::string& vocab = tokenizer.vocabulary();
-        write_u64(out, vocab.size());
-        out.write(vocab.data(), static_cast<std::streamsize>(vocab.size()));
+        const std::string& base = tokenizer.base_chars();
+        write_u64(out, base.size());
+        out.write(base.data(), static_cast<std::streamsize>(base.size()));
+        write_u64(out, tokenizer.merges().size());
+        for (const Tokenizer::Merge& m : tokenizer.merges()) {
+            write_u64(out, m.first);
+            write_u64(out, m.second);
+        }
 
         std::vector<Scalar> buffer;
         for (const Matrix* p : parameters(model)) {
@@ -90,7 +99,8 @@ Checkpoint load_checkpoint(const std::string& path) {
         throw std::runtime_error("load_checkpoint: '" + path + "' uses the old double "
                                  "format; retrain to make a new one.");
     }
-    if (!in || std::memcmp(magic, MAGIC, sizeof(MAGIC)) != 0) {
+    const bool v2 = in && std::memcmp(magic, MAGIC_V2, sizeof(MAGIC_V2)) == 0;
+    if (!in || (!v2 && std::memcmp(magic, MAGIC, sizeof(MAGIC)) != 0)) {
         throw std::runtime_error("load_checkpoint: '" + path + "' is not a NucleusLLM checkpoint.");
     }
 
@@ -101,23 +111,46 @@ Checkpoint load_checkpoint(const std::string& path) {
     cfg.num_layers = read_u64(in, path);
     cfg.max_seq_len = read_u64(in, path);
 
-    std::uint64_t vocab_len = read_u64(in, path);
-    if (vocab_len != cfg.vocab_size) {
-        throw std::runtime_error(
-            "load_checkpoint: vocabulary has " + std::to_string(vocab_len) +
-            " characters but vocab_size is " + std::to_string(cfg.vocab_size) + "."
-        );
+    // Sizes are checked against vocab_size before allocating, so a damaged
+    // file can't ask for gigabytes.
+    std::uint64_t base_len = read_u64(in, path);
+    if (base_len == 0 || base_len > 256 || base_len > cfg.vocab_size) {
+        throw std::runtime_error("load_checkpoint: '" + path + "' has a damaged vocabulary.");
     }
-    std::string vocab(vocab_len, '\0');
-    if (!in.read(vocab.data(), static_cast<std::streamsize>(vocab_len))) {
+    std::string base(base_len, '\0');
+    if (!in.read(base.data(), static_cast<std::streamsize>(base_len))) {
         throw std::runtime_error("load_checkpoint: '" + path + "' ends early.");
     }
 
-    // GPT(cfg) also re-checks the config sizes.
-    Checkpoint checkpoint{GPT(cfg), CharTokenizer(vocab)};
-    if (checkpoint.tokenizer.vocabulary() != vocab) {
-        throw std::runtime_error("load_checkpoint: vocabulary is damaged (not sorted and unique).");
+    std::vector<Tokenizer::Merge> merges;
+    if (!v2) {
+        std::uint64_t num_merges = read_u64(in, path);
+        if (num_merges != cfg.vocab_size - base_len) {
+            throw std::runtime_error("load_checkpoint: '" + path + "' has a damaged vocabulary.");
+        }
+        for (std::uint64_t k = 0; k < num_merges; k++) {
+            std::uint64_t left = read_u64(in, path);
+            std::uint64_t right = read_u64(in, path);
+            merges.emplace_back(left, right);
+        }
     }
+
+    std::optional<Tokenizer> tokenizer;
+    try {
+        tokenizer = Tokenizer::from_parts(base, merges);  // checks sorting and ids
+    } catch (const std::invalid_argument& e) {
+        throw std::runtime_error("load_checkpoint: vocabulary is damaged (" +
+                                 std::string(e.what()) + ").");
+    }
+    if (tokenizer->vocab_size() != cfg.vocab_size) {
+        throw std::runtime_error(
+            "load_checkpoint: tokenizer has " + std::to_string(tokenizer->vocab_size()) +
+            " tokens but vocab_size is " + std::to_string(cfg.vocab_size) + "."
+        );
+    }
+
+    // GPT(cfg) also re-checks the config sizes.
+    Checkpoint checkpoint{GPT(cfg), std::move(*tokenizer)};
 
     std::vector<Scalar> buffer;
     for (Matrix* p : parameters(checkpoint.model)) {

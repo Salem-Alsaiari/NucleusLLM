@@ -158,7 +158,7 @@ int main() {
     assert(throws([&] { gpt_forward(gpt, {6}); }));
 
     // End to end: text -> ids -> logits -> next-character probabilities
-    CharTokenizer tok("hello world");
+    Tokenizer tok("hello world");
     GPTConfig tcfg{tok.vocab_size(), 8, 2, 1, 16};
     GPT tgpt = GPT::random(tcfg, rng);
     Matrix tl = gpt_forward(tgpt, tok.encode("hello"));

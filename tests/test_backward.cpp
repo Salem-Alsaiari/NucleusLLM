@@ -242,6 +242,43 @@ int main() {
     assert(throws([&] { gpt_backward(gpt, gids, Matrix(4, 3)); }));
     assert(throws([&] { gpt_loss_and_grads(gpt, gids, {1, 2}); }));
 
+    // Batching: 3 windows of 3 tokens stacked into one call give the same
+    // logits, mean loss and mean gradients as 3 separate calls.
+    {
+        const std::vector<std::vector<std::size_t>> win_ids = {{0, 1, 2}, {3, 4, 0}, {2, 2, 1}};
+        const std::vector<std::vector<std::size_t>> win_tgt = {{1, 2, 3}, {4, 0, 1}, {2, 1, 0}};
+        std::vector<std::size_t> all_ids, all_tgt;
+        for (std::size_t w = 0; w < 3; w++) {
+            all_ids.insert(all_ids.end(), win_ids[w].begin(), win_ids[w].end());
+            all_tgt.insert(all_tgt.end(), win_tgt[w].begin(), win_tgt[w].end());
+        }
+
+        Matrix batched = gpt_forward_cached(gpt, all_ids, 3).logits;
+        for (std::size_t w = 0; w < 3; w++) {
+            assert(near(slice_rows(batched, 3 * w, 3), gpt_forward(gpt, win_ids[w])));
+        }
+
+        LossAndGrads together = gpt_loss_and_grads(gpt, all_ids, all_tgt, 3);
+        double mean_loss = 0.0;
+        GPT mean_grads(gcfg);
+        std::vector<Matrix*> sum = parameters(mean_grads);
+        for (Matrix* p : sum) *p = Matrix(p->rows(), p->cols());  // GPT() sets gammas to 1
+        for (std::size_t w = 0; w < 3; w++) {
+            LossAndGrads one = gpt_loss_and_grads(gpt, win_ids[w], win_tgt[w]);
+            mean_loss += one.loss / 3.0;
+            std::vector<const Matrix*> g = parameters(static_cast<const GPT&>(one.grads));
+            for (std::size_t k = 0; k < sum.size(); k++) *sum[k] += scale(*g[k], 1.0 / 3.0);
+        }
+        assert(near(together.loss, mean_loss));
+        std::vector<const Matrix*> got = parameters(static_cast<const GPT&>(together.grads));
+        for (std::size_t k = 0; k < sum.size(); k++) assert(near(*got[k], *sum[k], 1e-4));
+
+        assert(throws([&] { gpt_forward_cached(gpt, all_ids, 2); }));  // 9 tokens, 2 windows
+        assert(throws([&] { gpt_forward_cached(gpt, all_ids, 0); }));
+        std::vector<std::size_t> too_long(14, 0);  // 2 windows of 7 > 6 positions
+        assert(throws([&] { gpt_forward_cached(gpt, too_long, 2); }));
+    }
+
     // One small gradient step downhill lowers the loss
     GPT stepped = gpt;
     stepped.W_out -= scale(G.W_out, 0.1);

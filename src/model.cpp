@@ -42,7 +42,8 @@ Matrix multi_head_attention(const Matrix& X, const Matrix& Wq,
 
 AttentionCache multi_head_attention_forward(const Matrix& X, const Matrix& Wq,
                                             const Matrix& Wk, const Matrix& Wv,
-                                            const Matrix& Wo, std::size_t num_heads) {
+                                            const Matrix& Wo, std::size_t num_heads,
+                                            std::size_t num_windows) {
     PROF_SCOPE("multi_head_attention");
     const std::size_t d_model = X.cols();
 
@@ -50,6 +51,12 @@ AttentionCache multi_head_attention_forward(const Matrix& X, const Matrix& Wq,
         throw std::invalid_argument(
             "multi_head_attention: d_model " + std::to_string(d_model) +
             " must divide evenly by num_heads " + std::to_string(num_heads) + "."
+        );
+    }
+    if (num_windows == 0 || X.rows() % num_windows != 0) {
+        throw std::invalid_argument(
+            "multi_head_attention: " + std::to_string(X.rows()) +
+            " rows don't split into " + std::to_string(num_windows) + " equal windows."
         );
     }
 
@@ -69,21 +76,29 @@ AttentionCache multi_head_attention_forward(const Matrix& X, const Matrix& Wq,
     Matrix V = multiply(X, Wv);
 
     const std::size_t d_head = d_model / num_heads;
-    std::vector<Matrix> P, heads;
-    P.reserve(num_heads);
-    heads.reserve(num_heads);
+    const std::size_t T = X.rows() / num_windows;
+    const std::ptrdiff_t tasks = static_cast<std::ptrdiff_t>(num_windows * num_heads);
+    std::vector<std::optional<Matrix>> P(tasks);  // Matrix has no empty state
+    Matrix joined(X.rows(), d_model);
 
-    for (std::size_t h = 0; h < num_heads; h++) {
-        std::size_t start = h * d_head;
-        P.push_back(attention_weights(slice_cols(Q, start, d_head),
-                                      slice_cols(K, start, d_head)));
-        heads.push_back(multiply(P.back(), slice_cols(V, start, d_head)));
+    // Every (window, head) pair is independent and writes its own block of
+    // joined, so they can run on different threads without locks.
+    #pragma omp parallel for schedule(dynamic)
+    for (std::ptrdiff_t t = 0; t < tasks; t++) {
+        const std::size_t row = (t / num_heads) * T;
+        const std::size_t col = (t % num_heads) * d_head;
+        P[t] = attention_weights(slice_block(Q, row, T, col, d_head),
+                                 slice_block(K, row, T, col, d_head));
+        paste_block(joined, multiply(*P[t], slice_block(V, row, T, col, d_head)), row, col);
     }
 
-    Matrix joined = concat_cols(heads);
+    std::vector<Matrix> Ps;
+    Ps.reserve(P.size());
+    for (std::optional<Matrix>& p : P) Ps.push_back(std::move(*p));
+
     Matrix out = multiply(joined, Wo);
-    return {X, std::move(Q), std::move(K), std::move(V),
-            std::move(P), std::move(joined), std::move(out)};
+    return {num_windows, X, std::move(Q), std::move(K), std::move(V),
+            std::move(Ps), std::move(joined), std::move(out)};
 }
 
 TransformerBlock::TransformerBlock(std::size_t d_model)
@@ -122,7 +137,7 @@ Matrix transformer_block(const Matrix& x, const TransformerBlock& block,
 }
 
 BlockCache transformer_block_forward(const Matrix& x, const TransformerBlock& block,
-                                     std::size_t num_heads) {
+                                     std::size_t num_heads, std::size_t num_windows) {
     PROF_SCOPE("transformer_block");
     if (x.cols() != block.d_model()) {
         throw std::invalid_argument(
@@ -134,7 +149,7 @@ BlockCache transformer_block_forward(const Matrix& x, const TransformerBlock& bl
 
     AttentionCache attn = multi_head_attention_forward(
         layer_norm(x, block.ln1_gamma, block.ln1_beta),
-        block.Wq, block.Wk, block.Wv, block.Wo, num_heads);
+        block.Wq, block.Wk, block.Wv, block.Wo, num_heads, num_windows);
     Matrix h = x + attn.out;
 
     // Same as feed_forward, keeping the intermediates.
@@ -186,29 +201,42 @@ Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids) {
     return gpt_forward_cached(model, ids).logits;
 }
 
-GPTCache gpt_forward_cached(const GPT& model, const std::vector<std::size_t>& ids) {
+GPTCache gpt_forward_cached(const GPT& model, const std::vector<std::size_t>& ids,
+                            std::size_t num_windows) {
     PROF_SCOPE("gpt_forward");
-    if (ids.empty() || ids.size() > model.config.max_seq_len) {
+    if (num_windows == 0 || ids.size() % num_windows != 0) {
+        throw std::invalid_argument(
+            "gpt_forward: " + std::to_string(ids.size()) + " tokens don't split into " +
+            std::to_string(num_windows) + " equal windows."
+        );
+    }
+    const std::size_t T = ids.size() / num_windows;
+    if (T == 0 || T > model.config.max_seq_len) {
         throw std::invalid_argument(
             "gpt_forward: need 1.." + std::to_string(model.config.max_seq_len) +
-            " tokens, got " + std::to_string(ids.size()) + "."
+            " tokens per window, got " + std::to_string(T) + "."
         );
     }
 
-    // embed() rejects ids outside the vocabulary.
-    Matrix x = embed(model.token_emb, ids) +
-               slice_rows(model.pos_emb, 0, ids.size());
+    // embed() rejects ids outside the vocabulary. Each window starts again
+    // at position 0.
+    Matrix x = embed(model.token_emb, ids);
+    for (std::size_t i = 0; i < x.rows(); i++) {
+        for (std::size_t j = 0; j < x.cols(); j++) x(i, j) += model.pos_emb(i % T, j);
+    }
 
     std::vector<BlockCache> blocks;
     blocks.reserve(model.blocks.size());
     for (const TransformerBlock& block : model.blocks) {
-        blocks.push_back(transformer_block_forward(x, block, model.config.num_heads));
+        blocks.push_back(transformer_block_forward(x, block, model.config.num_heads,
+                                                   num_windows));
         x = blocks.back().out;
     }
 
     Matrix xf = layer_norm(x, model.lnf_gamma, model.lnf_beta);
     Matrix logits = multiply(xf, model.W_out);
-    return {ids, std::move(blocks), std::move(x), std::move(xf), std::move(logits)};
+    return {ids, num_windows, std::move(blocks), std::move(x), std::move(xf),
+            std::move(logits)};
 }
 
 std::vector<Matrix*> parameters(GPT& model) {

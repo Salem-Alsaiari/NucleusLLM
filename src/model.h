@@ -30,19 +30,29 @@ Matrix multi_head_attention(const Matrix& X, const Matrix& Wq,
                             const Matrix& Wk, const Matrix& Wv,
                             const Matrix& Wo, std::size_t num_heads);
 
+// Batching: X can hold several windows (independent sequences of equal
+// length) stacked on top of each other, num_windows of them. Everything
+// except attention works row by row, so it doesn't care; attention runs
+// separately inside each window, so no window sees another. One tall
+// matrix makes every multiply big enough to split across threads.
+
 // What a forward pass computed along the way ("activations"). Training
 // keeps these so the backward pass can reuse them instead of recomputing.
 struct AttentionCache {
+    std::size_t num_windows;
     Matrix X, Q, K, V;          // input and its projections Q = X Wq, ...
-    std::vector<Matrix> P;      // per head: attention_weights of its Q, K
+    std::vector<Matrix> P;      // per window, per head (index w * heads + h):
+                                // attention_weights of its Q, K
     Matrix joined;              // head outputs side by side, before Wo
     Matrix out;                 // joined Wo: the result
 };
 
 // multi_head_attention that also returns everything it computed.
+// X.rows() must divide evenly by num_windows.
 AttentionCache multi_head_attention_forward(const Matrix& X, const Matrix& Wq,
                                             const Matrix& Wk, const Matrix& Wv,
-                                            const Matrix& Wo, std::size_t num_heads);
+                                            const Matrix& Wo, std::size_t num_heads,
+                                            std::size_t num_windows = 1);
 
 // Weights for one GPT-2 style transformer block (pre-layer-norm).
 struct TransformerBlock {
@@ -83,7 +93,7 @@ struct BlockCache {
 
 // transformer_block that also returns everything it computed.
 BlockCache transformer_block_forward(const Matrix& x, const TransformerBlock& block,
-                                     std::size_t num_heads);
+                                     std::size_t num_heads, std::size_t num_windows = 1);
 
 // Size of a GPT model.
 struct GPTConfig {
@@ -118,14 +128,18 @@ Matrix gpt_forward(const GPT& model, const std::vector<std::size_t>& ids);
 // Activations of a whole forward pass.
 struct GPTCache {
     std::vector<std::size_t> ids;
+    std::size_t num_windows;
     std::vector<BlockCache> blocks;
     Matrix x;        // last block's output
     Matrix xf;       // layer_norm(x) with lnf
     Matrix logits;   // xf W_out
 };
 
-// gpt_forward that also returns everything it computed.
-GPTCache gpt_forward_cached(const GPT& model, const std::vector<std::size_t>& ids);
+// gpt_forward that also returns everything it computed. ids may be
+// num_windows windows of equal length (at most max_seq_len) back to back;
+// each starts again at position 0, and logits come out stacked the same way.
+GPTCache gpt_forward_cached(const GPT& model, const std::vector<std::size_t>& ids,
+                            std::size_t num_windows = 1);
 
 // Every weight matrix of the model, in a fixed order. Two models with the
 // same config list matching matrices at the same index, so a model, its

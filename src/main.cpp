@@ -2,7 +2,6 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
-#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -15,13 +14,14 @@
 #include "optimizer.h"
 
 // Settings the train command can change with --options. The defaults are a
-// tiny model, enough for names; stories want e.g.
-//   --d-model 256 --layers 4 --heads 8 --seq-len 128
+// tiny character-level model, enough for names; stories want e.g.
+//   --vocab 2048 --d-model 256 --layers 4 --heads 8 --seq-len 128
 struct TrainOptions {
+    std::size_t vocab_size = 0;     // BPE tokens; 0 = one token per character
     std::size_t d_model = 32;
     std::size_t num_heads = 4;      // must divide d_model
     std::size_t num_layers = 2;
-    std::size_t seq_len = 16;       // context length in characters
+    std::size_t seq_len = 16;       // context length in tokens
     std::size_t batch_size = 8;     // windows averaged per step
     double learning_rate = 3e-3;
 };
@@ -30,37 +30,39 @@ const std::size_t EVAL_EVERY = 100;   // steps between progress reports
 const std::size_t EVAL_WINDOWS = 32;  // windows averaged for each reported loss
 const unsigned SEED = 1337;
 const char* DEFAULT_MODEL = "models/model.bin";
-const std::size_t MAX_MESSAGE_CHARS = 100;  // safety limit per message
+const std::size_t MAX_MESSAGE_TOKENS = 400;  // safety limit per message (a story is ~250)
+
+// count random windows stacked into one batch (see gpt_forward_cached).
+static Window random_batch(const std::vector<std::size_t>& data, std::size_t seq_len,
+                           std::size_t count, std::mt19937& rng) {
+    Window batch;
+    for (std::size_t k = 0; k < count; k++) {
+        Window w = random_window(data, seq_len, rng);
+        batch.ids.insert(batch.ids.end(), w.ids.begin(), w.ids.end());
+        batch.targets.insert(batch.targets.end(), w.targets.begin(), w.targets.end());
+    }
+    return batch;
+}
 
 // Average loss over random windows, without training.
 static double estimate_loss(const GPT& model, const std::vector<std::size_t>& data,
                             std::mt19937& rng) {
-    const std::size_t seq_len = model.config.max_seq_len;
-
-    // Same pattern as the training batch: draw on this thread, run the
-    // windows in parallel, add up in a fixed order.
-    std::vector<Window> windows;
-    for (std::size_t k = 0; k < EVAL_WINDOWS; k++) {
-        windows.push_back(random_window(data, seq_len, rng));
-    }
-    std::vector<double> losses(windows.size());
-    #pragma omp parallel for
-    for (std::ptrdiff_t k = 0; k < static_cast<std::ptrdiff_t>(windows.size()); k++) {
-        losses[k] = cross_entropy(gpt_forward(model, windows[k].ids), windows[k].targets);
-    }
-
-    double total = 0.0;
-    for (double loss : losses) total += loss;
-    return total / static_cast<double>(EVAL_WINDOWS);
+    Window batch = random_batch(data, model.config.max_seq_len, EVAL_WINDOWS, rng);
+    return cross_entropy(gpt_forward_cached(model, batch.ids, EVAL_WINDOWS).logits,
+                         batch.targets);
 }
 
 // tinyllm train [text file] [steps] [model file] [--options]
 static void train(const std::string& path, std::size_t steps,
                   const std::string& model_path, const TrainOptions& opt) {
-    Dataset data = make_dataset(load_text(path));
+    std::string text = load_text(path);
+    if (opt.vocab_size > 0) std::cout << "Learning " << opt.vocab_size << " BPE tokens...\n";
+    Dataset data = make_dataset(text, 0.1, opt.vocab_size);
+    const double tokens = static_cast<double>(data.train.size() + data.val.size());
     std::cout << "Loaded " << path << ": vocab " << data.tokenizer.vocab_size()
               << ", " << data.train.size() << " train / " << data.val.size()
-              << " held-out characters\n";
+              << " held-out tokens (" << static_cast<double>(text.size()) / tokens
+              << " characters per token)\n";
 
     // GPT's constructor checks the sizes (e.g. heads must divide d_model).
     GPTConfig config{data.tokenizer.vocab_size(), opt.d_model, opt.num_heads,
@@ -76,40 +78,17 @@ static void train(const std::string& path, std::size_t steps,
     std::cout << "Model: " << num_params << " weights (d_model " << opt.d_model
               << ", " << opt.num_layers << " layers, " << opt.num_heads << " heads), "
               << steps << " steps of " << opt.batch_size << " x " << opt.seq_len
-              << " characters, learning rate " << opt.learning_rate << "\n\n";
+              << " tokens, learning rate " << opt.learning_rate << "\n\n";
 
     auto start = std::chrono::steady_clock::now();
 
     for (std::size_t step = 1; step <= steps; step++) {
-        // Average the gradients of several windows for a steadier step.
-        GPT grads(config);
-        std::vector<Matrix*> sum = parameters(grads);
-        for (Matrix* p : sum) *p = Matrix(p->rows(), p->cols());
-
-        // Draw windows first, on this thread: rng isn't thread-safe, and the
-        // same draw order keeps runs identical to the single-threaded version.
-        std::vector<Window> windows;
-        for (std::size_t b = 0; b < opt.batch_size; b++) {
-            windows.push_back(random_window(data.train, opt.seq_len, rng));
-        }
-
-        // OpenMP spreads the windows over a reused pool of threads. They only
-        // read the model, and each writes its own slot, so no locks needed.
-        // (Built without -fopenmp, the pragma is ignored and this runs serially.)
-        std::vector<std::optional<LossAndGrads>> results(windows.size());
-        #pragma omp parallel for
-        for (std::ptrdiff_t b = 0; b < static_cast<std::ptrdiff_t>(windows.size()); b++) {
-            results[b] = gpt_loss_and_grads(model, windows[b].ids, windows[b].targets);
-        }
-
-        // Sum in a fixed order so the result doesn't depend on thread timing.
-        for (const std::optional<LossAndGrads>& lg : results) {
-            std::vector<const Matrix*> g = parameters(static_cast<const GPT&>(lg->grads));
-            for (std::size_t k = 0; k < sum.size(); k++) *sum[k] += *g[k];
-        }
-        for (Matrix* p : sum) *p = scale(*p, 1.0 / static_cast<double>(opt.batch_size));
-
-        adam.step(model, grads);
+        // Several windows stacked into one batch give a steadier step (the
+        // loss is their average). One tall batch means big multiplies, which
+        // the kernel splits across threads.
+        Window batch = random_batch(data.train, opt.seq_len, opt.batch_size, rng);
+        adam.step(model, gpt_loss_and_grads(model, batch.ids, batch.targets,
+                                            opt.batch_size).grads);
 
         if (step % EVAL_EVERY == 0 || step == 1 || step == steps) {
             double seconds = std::chrono::duration<double>(
@@ -126,8 +105,9 @@ static void train(const std::string& path, std::size_t steps,
 }
 
 // tinyllm generate [model file] [count] [temperature] [prompt]
-// Writes count separate messages (names). Each starts on a fresh line with
-// the prompt, and ends when the model itself writes a newline.
+// Writes count separate messages (names, stories). Each starts fresh with the
+// prompt and ends when the model itself writes the end marker: END_OF_TEXT
+// if the training text had story separators, otherwise a newline.
 static void generate_text(const std::string& model_path, std::size_t count,
                           double temperature, const std::string& prompt_text) {
     Checkpoint cp = load_checkpoint(model_path);
@@ -136,27 +116,32 @@ static void generate_text(const std::string& model_path, std::size_t count,
     std::random_device seed_source;
     std::mt19937 rng(seed_source());
 
-    const std::string& vocab = cp.tokenizer.vocabulary();
-    if (vocab.find('\n') == std::string::npos) {
+    // Both markers are chunks of their own, so never merged: always one token.
+    const std::string& base = cp.tokenizer.base_chars();
+    char end_char = END_OF_TEXT;
+    if (base.find(end_char) == std::string::npos) end_char = '\n';
+    if (base.find(end_char) == std::string::npos) {
         throw std::runtime_error(
-            "this model never saw a newline, so it can't mark where a message ends."
+            "this model never saw a newline or end of text, so it can't mark where a message ends."
         );
     }
-    std::size_t newline = cp.tokenizer.encode("\n")[0];
+    const std::string end(1, end_char);
+    std::size_t stop = cp.tokenizer.encode(end)[0];
 
-    // Leading newline: tells the model a new message is starting.
-    std::vector<std::size_t> prompt = cp.tokenizer.encode("\n" + prompt_text);
+    // Leading end marker: tells the model a new message is starting.
+    std::vector<std::size_t> prompt = cp.tokenizer.encode(end + prompt_text);
 
     for (std::size_t i = 0; i < count; i++) {
-        std::vector<std::size_t> out = generate(cp.model, prompt, MAX_MESSAGE_CHARS,
-                                                rng, temperature, newline);
-        std::string text = cp.tokenizer.decode(out).substr(1);  // drop leading newline
-        if (!text.empty() && text.back() == '\n') {
+        std::vector<std::size_t> out = generate(cp.model, prompt, MAX_MESSAGE_TOKENS,
+                                                rng, temperature, stop);
+        std::string text = cp.tokenizer.decode(out).substr(1);  // drop leading marker
+        if (!text.empty() && text.back() == end_char) {
             text.pop_back();
         } else {
             text += "...";  // hit the length limit before the model ended it
         }
         std::cout << text << "\n";
+        if (end_char == END_OF_TEXT) std::cout << "\n";  // blank line between stories
     }
 }
 
@@ -196,7 +181,8 @@ static std::vector<std::string> take_train_options(const std::vector<std::string
             throw std::invalid_argument("option " + a + " needs a value.");
         }
         const std::string& v = args[++i];
-        if (a == "--d-model") opt.d_model = parse_count(v, a);
+        if (a == "--vocab") opt.vocab_size = parse_count(v, a);
+        else if (a == "--d-model") opt.d_model = parse_count(v, a);
         else if (a == "--heads") opt.num_heads = parse_count(v, a);
         else if (a == "--layers") opt.num_layers = parse_count(v, a);
         else if (a == "--seq-len") opt.seq_len = parse_count(v, a);
@@ -212,7 +198,7 @@ static void print_usage() {
     std::cout << "Usage:\n"
               << "  tinyllm train [text file] [steps] [model file] [options]\n"
               << "      defaults: data/names.txt 2000 " << DEFAULT_MODEL << "\n"
-              << "      options (default):  --d-model N (" << d.d_model
+              << "      options (default):  --vocab N (0 = characters)  --d-model N (" << d.d_model
               << ")  --layers N (" << d.num_layers << ")  --heads N (" << d.num_heads
               << ")\n"
               << "                          --seq-len N (" << d.seq_len

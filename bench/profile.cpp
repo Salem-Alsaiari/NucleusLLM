@@ -1,6 +1,8 @@
 // Times one training window and one Adam step at a chosen model size.
-// Run with: make profile ARGS="[d_model] [layers] [seq_len] [heads]"
-// Single-threaded on purpose, so the numbers show the work itself.
+// Run with: make profile ARGS="[d_model] [layers] [seq_len] [heads] [vocab]"
+// The table is single-threaded on purpose, so it shows the work itself; the
+// last line times a whole 8-window batched step the way train runs it
+// (with all threads, so the table also counts that step).
 #include <chrono>
 #include <cstdio>
 #include <random>
@@ -22,8 +24,7 @@ int main(int argc, char** argv) {
     auto arg = [&](int i, std::size_t fallback) {
         return argc > i ? static_cast<std::size_t>(std::stoul(argv[i])) : fallback;
     };
-    // vocab 96 is roughly printable ASCII, as in TinyStories.
-    GPTConfig cfg{96, arg(1, 256), arg(4, 8), arg(2, 4), arg(3, 128)};
+    GPTConfig cfg{arg(5, 2048), arg(1, 256), arg(4, 8), arg(2, 4), arg(3, 128)};
     std::printf("model: d_model %zu, layers %zu, seq_len %zu, heads %zu, vocab %zu\n\n",
                 cfg.d_model, cfg.num_layers, cfg.max_seq_len, cfg.num_heads, cfg.vocab_size);
 
@@ -57,4 +58,17 @@ int main(int argc, char** argv) {
 #ifdef NUCLEUS_PROFILE
     prof_report(reps);
 #endif
+
+    // A full step as train does it: 8 windows stacked into one batch.
+    const std::size_t batch = 8;
+    std::vector<std::size_t> bids, btargets;
+    for (std::size_t b = 0; b < batch; b++) {
+        bids.insert(bids.end(), ids.begin(), ids.end());
+        btargets.insert(btargets.end(), targets.begin(), targets.end());
+    }
+    Clock::time_point t = Clock::now();
+    for (int r = 0; r < reps; r++) {
+        adam.step(model, gpt_loss_and_grads(model, bids, btargets, batch).grads);
+    }
+    std::printf("\nfull %zu-window batched step:         %8.2f ms\n", batch, ms_since(t) / reps);
 }

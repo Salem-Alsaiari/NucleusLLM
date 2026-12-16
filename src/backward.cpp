@@ -44,8 +44,11 @@ double cross_entropy(const Matrix& logits, const std::vector<std::size_t>& targe
     PROF_SCOPE("cross_entropy");
     check_targets(logits, targets, "cross_entropy");
 
-    double total = 0.0;
+    // Each row's loss on its own (rows can run in parallel), then added up in
+    // order so the total doesn't depend on thread timing.
+    std::vector<double> row_loss(logits.rows());
 
+    #pragma omp parallel for if (logits.rows() * logits.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < logits.rows(); i++) {
         // -log softmax = log(sum exp) - logit, computed with the max
         // subtracted so exp() can't overflow.
@@ -59,9 +62,11 @@ double cross_entropy(const Matrix& logits, const std::vector<std::size_t>& targe
             sum += std::exp(logits(i, j) - max_value);
         }
 
-        total += std::log(sum) + max_value - logits(i, targets[i]);
+        row_loss[i] = std::log(sum) + max_value - logits(i, targets[i]);
     }
 
+    double total = 0.0;
+    for (double loss : row_loss) total += loss;
     return total / static_cast<double>(logits.rows());
 }
 
@@ -72,6 +77,7 @@ Matrix cross_entropy_backward(const Matrix& logits,
     Matrix grad = softmax_rows(logits);
     const double n = static_cast<double>(logits.rows());
 
+    #pragma omp parallel for if (grad.rows() * grad.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < grad.rows(); i++) {
         grad(i, targets[i]) -= 1.0;
         for (std::size_t j = 0; j < grad.cols(); j++) {
@@ -98,9 +104,16 @@ MultiplyGrads multiply_backward(const Matrix& A, const Matrix& B, const Matrix& 
 Matrix sum_rows(const Matrix& A) {
     Matrix result(1, A.cols());
 
-    for (std::size_t i = 0; i < A.rows(); i++) {
-        for (std::size_t j = 0; j < A.cols(); j++) {
-            result(0, j) += A(i, j);
+    // Threads take separate blocks of columns; each column still adds its
+    // rows in order, so the result is the same with any number of threads.
+    constexpr std::size_t BLOCK = 64;
+    const std::ptrdiff_t blocks = static_cast<std::ptrdiff_t>((A.cols() + BLOCK - 1) / BLOCK);
+    #pragma omp parallel for if (A.rows() * A.cols() >= PARALLEL_MIN)
+    for (std::ptrdiff_t b = 0; b < blocks; b++) {
+        const std::size_t j0 = static_cast<std::size_t>(b) * BLOCK;
+        const std::size_t j1 = std::min(j0 + BLOCK, A.cols());
+        for (std::size_t i = 0; i < A.rows(); i++) {
+            for (std::size_t j = j0; j < j1; j++) result(0, j) += A(i, j);
         }
     }
 
@@ -127,6 +140,7 @@ Matrix gelu_backward(const Matrix& x, const Matrix& dy) {
     Scalar* out = dx.data();
     const std::size_t n = x.rows() * x.cols();
 
+    #pragma omp parallel for if (n >= PARALLEL_MIN)
     for (std::size_t e = 0; e < n; e++) {
         const Scalar v = xs[e];
         const Scalar t = std::tanh(k * (v + c * v * v * v));
@@ -152,40 +166,63 @@ LayerNormGrads layer_norm_backward(const Matrix& x, const Matrix& gamma,
     const std::size_t cols = x.cols();
     const double n = static_cast<double>(cols);
     Matrix dx(x.rows(), cols);
+
+    // Rows are split into a fixed number of chunks that run in parallel.
+    // dgamma and dbeta add up over all rows, so each chunk sums its own part
+    // and the parts are added in chunk order: the same result with any
+    // number of threads.
+    constexpr std::size_t CHUNKS = 16;
+    const std::size_t per_chunk = (x.rows() + CHUNKS - 1) / CHUNKS;
+    std::vector<std::vector<double>> part_gamma(CHUNKS, std::vector<double>(cols));
+    std::vector<std::vector<double>> part_beta(CHUNKS, std::vector<double>(cols));
+
+    #pragma omp parallel for if (x.rows() * cols >= PARALLEL_MIN)
+    for (std::size_t chunk = 0; chunk < CHUNKS; chunk++) {
+        std::vector<double> xhat(cols), dxhat(cols);
+        std::vector<double>& pg = part_gamma[chunk];
+        std::vector<double>& pb = part_beta[chunk];
+        const std::size_t end = std::min(x.rows(), (chunk + 1) * per_chunk);
+
+        for (std::size_t i = chunk * per_chunk; i < end; i++) {
+            // Recompute the forward pass for this row.
+            double mean = 0.0;
+            for (std::size_t j = 0; j < cols; j++) mean += x(i, j);
+            mean /= n;
+
+            double var = 0.0;
+            for (std::size_t j = 0; j < cols; j++) {
+                double d = x(i, j) - mean;
+                var += d * d;
+            }
+            var /= n;
+            double inv_std = 1.0 / std::sqrt(var + eps);
+
+            double sum_dxhat = 0.0, sum_dxhat_xhat = 0.0;
+            for (std::size_t j = 0; j < cols; j++) {
+                xhat[j] = (x(i, j) - mean) * inv_std;
+                dxhat[j] = dy(i, j) * gamma(0, j);
+                sum_dxhat += dxhat[j];
+                sum_dxhat_xhat += dxhat[j] * xhat[j];
+
+                pg[j] += dy(i, j) * xhat[j];
+                pb[j] += dy(i, j);
+            }
+
+            // Standard layer-norm gradient: the mean and variance depend on
+            // every element of the row, which gives the two subtracted terms.
+            for (std::size_t j = 0; j < cols; j++) {
+                dx(i, j) = inv_std / n *
+                           (n * dxhat[j] - sum_dxhat - xhat[j] * sum_dxhat_xhat);
+            }
+        }
+    }
+
     Matrix dgamma(1, cols);
     Matrix dbeta(1, cols);
-    std::vector<double> xhat(cols), dxhat(cols);
-
-    for (std::size_t i = 0; i < x.rows(); i++) {
-        // Recompute the forward pass for this row.
-        double mean = 0.0;
-        for (std::size_t j = 0; j < cols; j++) mean += x(i, j);
-        mean /= n;
-
-        double var = 0.0;
+    for (std::size_t chunk = 0; chunk < CHUNKS; chunk++) {
         for (std::size_t j = 0; j < cols; j++) {
-            double d = x(i, j) - mean;
-            var += d * d;
-        }
-        var /= n;
-        double inv_std = 1.0 / std::sqrt(var + eps);
-
-        double sum_dxhat = 0.0, sum_dxhat_xhat = 0.0;
-        for (std::size_t j = 0; j < cols; j++) {
-            xhat[j] = (x(i, j) - mean) * inv_std;
-            dxhat[j] = dy(i, j) * gamma(0, j);
-            sum_dxhat += dxhat[j];
-            sum_dxhat_xhat += dxhat[j] * xhat[j];
-
-            dgamma(0, j) += dy(i, j) * xhat[j];
-            dbeta(0, j) += dy(i, j);
-        }
-
-        // Standard layer-norm gradient: the mean and variance depend on
-        // every element of the row, which gives the two subtracted terms.
-        for (std::size_t j = 0; j < cols; j++) {
-            dx(i, j) = inv_std / n *
-                       (n * dxhat[j] - sum_dxhat - xhat[j] * sum_dxhat_xhat);
+            dgamma(0, j) += part_gamma[chunk][j];
+            dbeta(0, j) += part_beta[chunk][j];
         }
     }
 
@@ -226,6 +263,7 @@ Matrix softmax_rows_backward(const Matrix& y, const Matrix& dy) {
     // dx_j = y_j * (dy_j - sum_k dy_k y_k), per row
     Matrix dx(y.rows(), y.cols());
 
+    #pragma omp parallel for if (y.rows() * y.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < y.rows(); i++) {
         double dot_row = 0.0;
         for (std::size_t j = 0; j < y.cols(); j++) dot_row += dy(i, j) * y(i, j);
@@ -304,7 +342,8 @@ MultiHeadGrads multi_head_attention_backward(const AttentionCache& cache,
     PROF_SCOPE("multi_head_attention_backward");
     const Matrix& X = cache.X;
     const std::size_t d_model = X.cols();
-    if (num_heads == 0 || d_model % num_heads != 0 || cache.P.size() != num_heads) {
+    if (num_heads == 0 || d_model % num_heads != 0 ||
+        cache.P.size() != num_heads * cache.num_windows) {
         throw std::invalid_argument(
             "multi_head_attention_backward: d_model " + std::to_string(d_model) +
             " must divide evenly by num_heads " + std::to_string(num_heads) + "."
@@ -326,22 +365,25 @@ MultiHeadGrads multi_head_attention_backward(const AttentionCache& cache,
     Matrix dWo = multiply_at(cache.joined, dy);
     Matrix djoined = multiply_bt(dy, Wo);
 
-    // Backward of concat is slicing; backward of slicing is concat.
-    std::vector<Matrix> dQs, dKs, dVs;
-    for (std::size_t h = 0; h < num_heads; h++) {
-        std::size_t start = h * d_head;
-        AttendGrads g = attend_backward(slice_cols(Q, start, d_head),
-                                        slice_cols(K, start, d_head),
-                                        slice_cols(V, start, d_head),
-                                        cache.P[h],
-                                        slice_cols(djoined, start, d_head));
-        dQs.push_back(g.dQ);
-        dKs.push_back(g.dK);
-        dVs.push_back(g.dV);
+    // Each (window, head) block was sliced out of Q, K, V on the way
+    // forward, so its gradients are pasted back into the same block. The
+    // blocks don't overlap, so they run on separate threads without locks.
+    const std::size_t T = X.rows() / cache.num_windows;
+    const std::ptrdiff_t tasks = static_cast<std::ptrdiff_t>(cache.P.size());
+    Matrix dQ(X.rows(), d_model), dK(X.rows(), d_model), dV(X.rows(), d_model);
+    #pragma omp parallel for schedule(dynamic)
+    for (std::ptrdiff_t t = 0; t < tasks; t++) {
+        const std::size_t row = (t / num_heads) * T;
+        const std::size_t col = (t % num_heads) * d_head;
+        AttendGrads g = attend_backward(slice_block(Q, row, T, col, d_head),
+                                        slice_block(K, row, T, col, d_head),
+                                        slice_block(V, row, T, col, d_head),
+                                        cache.P[t],
+                                        slice_block(djoined, row, T, col, d_head));
+        paste_block(dQ, g.dQ, row, col);
+        paste_block(dK, g.dK, row, col);
+        paste_block(dV, g.dV, row, col);
     }
-    Matrix dQ = concat_cols(dQs);
-    Matrix dK = concat_cols(dKs);
-    Matrix dV = concat_cols(dVs);
 
     Matrix dX = multiply_bt(dQ, Wq) +
                 multiply_bt(dK, Wk) +
@@ -450,13 +492,15 @@ GPT gpt_backward(const GPT& model, const GPTCache& cache, const Matrix& dlogits)
         dx = bg.dx;
     }
 
-    // x = embed(token_emb, ids) + first rows of pos_emb.
-    // Positions past the sequence weren't used, so their gradient stays 0.
+    // x = embed(token_emb, ids) + pos_emb row (i % T): every window uses
+    // the same position rows, so their gradients add up. Positions past the
+    // window weren't used, so their gradient stays 0.
     grads.token_emb = embed_backward(dx, ids, cfg.vocab_size);
     grads.pos_emb = Matrix(cfg.max_seq_len, cfg.d_model);
+    const std::size_t T = ids.size() / cache.num_windows;
     for (std::size_t i = 0; i < dx.rows(); i++) {
         for (std::size_t j = 0; j < dx.cols(); j++) {
-            grads.pos_emb(i, j) = dx(i, j);
+            grads.pos_emb(i % T, j) += dx(i, j);
         }
     }
 
@@ -465,9 +509,10 @@ GPT gpt_backward(const GPT& model, const GPTCache& cache, const Matrix& dlogits)
 
 LossAndGrads gpt_loss_and_grads(const GPT& model,
                                 const std::vector<std::size_t>& ids,
-                                const std::vector<std::size_t>& targets) {
+                                const std::vector<std::size_t>& targets,
+                                std::size_t num_windows) {
     // One forward pass; the backward pass reuses its saved activations.
-    GPTCache cache = gpt_forward_cached(model, ids);
+    GPTCache cache = gpt_forward_cached(model, ids, num_windows);
     double loss = cross_entropy(cache.logits, targets);
     return {loss, gpt_backward(model, cache, cross_entropy_backward(cache.logits, targets))};
 }
