@@ -1,6 +1,7 @@
 #include "optimizer.h"
 #include "profile.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -99,4 +100,49 @@ void Adam::set_learning_rate(double lr) {
         throw std::invalid_argument("Adam: learning rate must be positive.");
     }
     lr_ = lr;
+}
+
+double lr_schedule(std::size_t step, std::size_t total_steps, double max_lr,
+                   std::size_t warmup_steps, double min_ratio) {
+    if (step == 0 || step > total_steps || max_lr <= 0 ||
+        min_ratio <= 0 || min_ratio > 1) {
+        throw std::invalid_argument(
+            "lr_schedule: need 1 <= step <= total_steps, max_lr > 0 and 0 < min_ratio <= 1."
+        );
+    }
+    warmup_steps = std::min(warmup_steps, total_steps);
+    if (step <= warmup_steps) {
+        return max_lr * static_cast<double>(step) / static_cast<double>(warmup_steps);
+    }
+
+    // 0 right after warmup, 1 at the last step.
+    const double decay_steps = static_cast<double>(total_steps - warmup_steps);
+    const double progress = static_cast<double>(step - warmup_steps) / decay_steps;
+    const double cosine = 0.5 * (1.0 + std::cos(3.14159265358979323846 * progress));  // 1 -> 0
+    const double min_lr = min_ratio * max_lr;
+    return min_lr + (max_lr - min_lr) * cosine;
+}
+
+double clip_grad_norm(GPT& grads, double max_norm) {
+    if (max_norm <= 0) {
+        throw std::invalid_argument("clip_grad_norm: max_norm must be positive.");
+    }
+
+    double sum_sq = 0.0;
+    for (const Matrix* g : parameters(static_cast<const GPT&>(grads))) {
+        const Scalar* d = g->data();
+        const std::size_t n = g->rows() * g->cols();
+        for (std::size_t e = 0; e < n; e++) sum_sq += static_cast<double>(d[e]) * d[e];
+    }
+
+    const double norm = std::sqrt(sum_sq);
+    if (norm > max_norm) {
+        const Scalar factor = static_cast<Scalar>(max_norm / norm);
+        for (Matrix* g : parameters(grads)) {
+            Scalar* d = g->data();
+            const std::size_t n = g->rows() * g->cols();
+            for (std::size_t e = 0; e < n; e++) d[e] *= factor;
+        }
+    }
+    return norm;
 }
