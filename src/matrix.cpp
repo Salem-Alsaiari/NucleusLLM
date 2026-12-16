@@ -234,6 +234,92 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
     return result;
 }
 
+Matrix multiply_at(const Matrix& A, const Matrix& B) {
+    PROF_SCOPE("multiply_at");
+    if (A.rows() != B.rows()) {
+        throw std::invalid_argument(
+            "multiply_at: A and B must have the same number of rows, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
+
+    // result = A^T B: (n x inner) times (inner x m), where A is inner x n.
+    const std::size_t inner = A.rows();
+    const std::size_t n = A.cols();
+    const std::size_t m = B.cols();
+    Matrix result(n, m);
+
+    const Scalar* a_data = A.data();
+    const Scalar* b_data = B.data();
+    Scalar* out_data = result.data();
+
+    // Same i-k-j order as multiply, reading A^T(i, k) = A(k, i) straight
+    // from A. The sums happen in the same order, so the result is identical
+    // to multiply(transpose(A), B).
+    for (std::size_t i = 0; i < n; i++) {
+        Scalar* out_row = out_data + i * m;
+
+        for (std::size_t k = 0; k < inner; k++) {
+            const Scalar a = a_data[k * n + i];
+            const Scalar* b_row = b_data + k * m;
+
+            for (std::size_t j = 0; j < m; j++) {
+                out_row[j] += a * b_row[j];
+            }
+        }
+    }
+
+    return result;
+}
+
+Matrix multiply_bt(const Matrix& A, const Matrix& B) {
+    PROF_SCOPE("multiply_bt");
+    if (A.cols() != B.cols()) {
+        throw std::invalid_argument(
+            "multiply_bt: A and B must have the same number of columns, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
+
+    // result = A B^T: (n x inner) times (inner x m), where B is m x inner.
+    const std::size_t n = A.rows();
+    const std::size_t inner = A.cols();
+    const std::size_t m = B.rows();
+    Matrix result(n, m);
+
+    const Scalar* a_data = A.data();
+    const Scalar* b_data = B.data();
+    Scalar* out_data = result.data();
+
+    // Each result(i, j) is the dot product of row i of A and row j of B,
+    // both contiguous in memory. Eight separate running sums let the
+    // compiler use SIMD; a single sum would make every addition wait for the
+    // one before. (So the rounding differs slightly from multiply.)
+    for (std::size_t i = 0; i < n; i++) {
+        const Scalar* a_row = a_data + i * inner;
+
+        for (std::size_t j = 0; j < m; j++) {
+            const Scalar* b_row = b_data + j * inner;
+            Scalar acc[8] = {};
+            std::size_t k = 0;
+
+            for (; k + 8 <= inner; k += 8) {
+                for (std::size_t l = 0; l < 8; l++) {
+                    acc[l] += a_row[k + l] * b_row[k + l];
+                }
+            }
+
+            Scalar sum = 0;
+            for (std::size_t l = 0; l < 8; l++) sum += acc[l];
+            for (; k < inner; k++) sum += a_row[k] * b_row[k];
+
+            out_data[i * m + j] = sum;
+        }
+    }
+
+    return result;
+}
+
 Matrix scale(const Matrix& A, double scalar) {
     Matrix result(A.rows(), A.cols());
 

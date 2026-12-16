@@ -13,7 +13,7 @@ Matrix attention_weights(const Matrix& Q, const Matrix& K) {
     // Dividing by sqrt(d_head) keeps scores from growing with the head size,
     // which would make softmax put nearly all weight on one token.
     double d_head = static_cast<double>(Q.cols());
-    Matrix scores = scale(multiply(Q, transpose(K)), 1.0 / std::sqrt(d_head));
+    Matrix scores = scale(multiply_bt(Q, K), 1.0 / std::sqrt(d_head));
 
     return softmax_rows(causal_mask(scores));
 }

@@ -92,7 +92,7 @@ MultiplyGrads multiply_backward(const Matrix& A, const Matrix& B, const Matrix& 
     }
 
     // C = A B  =>  dA = dC B^T,  dB = A^T dC
-    return {multiply(dy, transpose(B)), multiply(transpose(A), dy)};
+    return {multiply_bt(dy, B), multiply_at(A, dy)};
 }
 
 Matrix sum_rows(const Matrix& A) {
@@ -248,15 +248,15 @@ static AttendGrads attend_backward(const Matrix& Q, const Matrix& K,
     const double s = 1.0 / std::sqrt(static_cast<double>(Q.cols()));
 
     // out = P V
-    Matrix dP = multiply(dy, transpose(V));
-    Matrix dV = multiply(transpose(P), dy);
+    Matrix dP = multiply_bt(dy, V);
+    Matrix dV = multiply_at(P, dy);
 
     // P = softmax(mask(S)); masked entries have P = 0, so they get dS = 0.
     Matrix dS = softmax_rows_backward(P, dP);
 
     // S = s * Q K^T
     Matrix dQ = scale(multiply(dS, K), s);
-    Matrix dK = scale(multiply(transpose(dS), Q), s);
+    Matrix dK = scale(multiply_at(dS, Q), s);
 
     return {dQ, dK, dV};
 }
@@ -278,14 +278,14 @@ AttentionGrads attention_backward(const Matrix& X, const Matrix& Wq,
     AttendGrads g = attend_backward(Q, K, V, attention_weights(Q, K), dy);
 
     // Q = X Wq etc.; X feeds all three, so its gradient is the sum.
-    Matrix dX = multiply(g.dQ, transpose(Wq)) +
-                multiply(g.dK, transpose(Wk)) +
-                multiply(g.dV, transpose(Wv));
+    Matrix dX = multiply_bt(g.dQ, Wq) +
+                multiply_bt(g.dK, Wk) +
+                multiply_bt(g.dV, Wv);
 
     return {dX,
-            multiply(transpose(X), g.dQ),
-            multiply(transpose(X), g.dK),
-            multiply(transpose(X), g.dV)};
+            multiply_at(X, g.dQ),
+            multiply_at(X, g.dK),
+            multiply_at(X, g.dV)};
 }
 
 MultiHeadGrads multi_head_attention_backward(const Matrix& X, const Matrix& Wq,
@@ -323,8 +323,8 @@ MultiHeadGrads multi_head_attention_backward(const AttentionCache& cache,
     const std::size_t d_head = d_model / num_heads;
 
     // out = joined Wo
-    Matrix dWo = multiply(transpose(cache.joined), dy);
-    Matrix djoined = multiply(dy, transpose(Wo));
+    Matrix dWo = multiply_at(cache.joined, dy);
+    Matrix djoined = multiply_bt(dy, Wo);
 
     // Backward of concat is slicing; backward of slicing is concat.
     std::vector<Matrix> dQs, dKs, dVs;
@@ -343,14 +343,14 @@ MultiHeadGrads multi_head_attention_backward(const AttentionCache& cache,
     Matrix dK = concat_cols(dKs);
     Matrix dV = concat_cols(dVs);
 
-    Matrix dX = multiply(dQ, transpose(Wq)) +
-                multiply(dK, transpose(Wk)) +
-                multiply(dV, transpose(Wv));
+    Matrix dX = multiply_bt(dQ, Wq) +
+                multiply_bt(dK, Wk) +
+                multiply_bt(dV, Wv);
 
     return {dX,
-            multiply(transpose(X), dQ),
-            multiply(transpose(X), dK),
-            multiply(transpose(X), dV),
+            multiply_at(X, dQ),
+            multiply_at(X, dK),
+            multiply_at(X, dV),
             dWo};
 }
 

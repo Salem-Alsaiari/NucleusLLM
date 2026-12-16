@@ -68,6 +68,11 @@ Matrix transpose(const Matrix& A);
 
 Matrix multiply(const Matrix& A, const Matrix& B);
 
+// transpose(A) * B and A * transpose(B), without making the transposed copy.
+// Backward passes need these all the time (dX = dY W^T, dW = X^T dY).
+Matrix multiply_at(const Matrix& A, const Matrix& B);
+Matrix multiply_bt(const Matrix& A, const Matrix& B);
+
 double dot(const Matrix& A, const Matrix& B);
 
 Matrix softmax(const Matrix& A);

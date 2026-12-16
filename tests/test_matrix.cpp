@@ -145,6 +145,28 @@ int main() {
         assert(std::string(e.what()).find("2x3 and 2x3") != std::string::npos);
     }
 
+    // multiply_at / multiply_bt match multiply with an explicit transpose.
+    // Inner sizes 3, 8 and 13 cover "less than", "exactly" and "past" the
+    // 8-wide chunks multiply_bt works in.
+    std::mt19937 trng(7);
+    for (std::size_t inner : {3, 8, 13}) {
+        Matrix P = Matrix::random(inner, 5, trng, 1.0);  // inner x 5
+        Matrix Q = Matrix::random(inner, 4, trng, 1.0);  // inner x 4
+        Matrix at = multiply_at(P, Q);
+        Matrix at_ref = multiply(transpose(P), Q);
+        assert(at.rows() == 5 && at.cols() == 4);
+        for (std::size_t i = 0; i < 5; i++)
+            for (std::size_t j = 0; j < 4; j++) assert(at(i, j) == at_ref(i, j));  // exact
+
+        Matrix R = Matrix::random(6, inner, trng, 1.0);  // 6 x inner
+        Matrix S = Matrix::random(3, inner, trng, 1.0);  // 3 x inner
+        Matrix bt = multiply_bt(R, S);
+        assert(bt.rows() == 6 && bt.cols() == 3);
+        assert(near(bt, multiply(R, transpose(S))));
+    }
+    assert(throws([&] { multiply_at(Matrix(2, 3), Matrix(3, 2)); }));
+    assert(throws([&] { multiply_bt(Matrix(2, 3), Matrix(3, 2)); }));
+
     // Random: same seed gives same weights, values are not all equal
     std::mt19937 rng1(42), rng2(42);
     Matrix w1 = Matrix::random(4, 5, rng1), w2 = Matrix::random(4, 5, rng2);
