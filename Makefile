@@ -1,25 +1,32 @@
 
 CXX = g++
 BASEFLAGS = -std=c++20 -Wall -Wextra -Isrc -MMD -MP
-# Bake g++'s runtime into each .exe so an older libstdc++-6.dll earlier on
-# PATH (e.g. Git for Windows' mingw64) can't be picked up at run time.
-GCC_STATIC = -static-libstdc++ -static-libgcc
+# Fully static: bake g++'s runtime (libstdc++, libgcc, winpthread for threads)
+# into each .exe so older DLLs earlier on PATH (e.g. Git for Windows' mingw64)
+# can't be picked up at run time.
+GCC_STATIC = -static
 
-# Build mode: debug (default), release, or check. Each gets its own folder.
+# Build mode: debug (default), release, profile, or check. Each gets its own folder.
 MODE ?= debug
 ifeq ($(MODE),release)
-    CXXFLAGS = $(BASEFLAGS) -O2 -DNDEBUG $(GCC_STATIC)
+    # -march=native: use every instruction this CPU has (AVX2 etc.); the exe may not run on older CPUs.
+    CXXFLAGS = $(BASEFLAGS) -O3 -march=native -DNDEBUG -fopenmp $(GCC_STATIC)
+else ifeq ($(MODE),profile)
+    # Release speed plus the PROF_SCOPE timers (see src/profile.h).
+    CXXFLAGS = $(BASEFLAGS) -O3 -march=native -DNDEBUG -DNUCLEUS_PROFILE -fopenmp $(GCC_STATIC)
 else ifeq ($(MODE),check)
     # MinGW g++ has no sanitizer runtime, so check mode uses MSYS2 CLANG64's clang++.
     CLANG_BIN ?= /c/msys64/clang64/bin
     CXX = $(CLANG_BIN)/clang++
     CXXFLAGS = $(BASEFLAGS) -O1 -g -fno-omit-frame-pointer \
                -fsanitize=address,undefined \
-               -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG
+               -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG \
+               -fopenmp
+    # -fopenmp needs CLANG64's llvm-openmp package (libomp).
     # The sanitizer runtime DLLs live next to clang++.
     RUN = PATH="$(CLANG_BIN):$$PATH"
 else
-    CXXFLAGS = $(BASEFLAGS) -O0 -g $(GCC_STATIC)
+    CXXFLAGS = $(BASEFLAGS) -O0 -g -fopenmp $(GCC_STATIC)
 endif
 
 BUILD = build/$(MODE)
@@ -31,7 +38,7 @@ TEST_SRC = $(wildcard tests/*.cpp)
 TEST_BINS = $(patsubst tests/%.cpp,$(BUILD)/%.exe,$(TEST_SRC))
 LIB_OBJ = $(filter-out $(BUILD)/main.o,$(OBJ))
 
-.PHONY: all run test release check train generate clean
+.PHONY: all run test release check train generate profile clean
 
 all: $(TARGET)
 
@@ -43,7 +50,7 @@ $(BUILD)/%.o: src/%.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 run: $(TARGET)
-	./$(TARGET)
+	./$(TARGET) $(ARGS)
 
 # Builds and runs every tests/*.cpp; stops at the first failing one.
 test: $(TEST_BINS)
@@ -65,6 +72,16 @@ train: release
 generate: release
 	./build/release/tinyllm.exe generate $(ARGS)
 
+# Per-function timing at a chosen model size (defaults: 256 4 128 8), e.g.
+#   make profile ARGS="512 6 256 8"    (d_model layers seq_len heads)
+profile:
+	$(MAKE) MODE=profile build/profile/profile.exe
+	./build/profile/profile.exe $(ARGS)
+
+build/profile/profile.exe: bench/profile.cpp $(LIB_OBJ)
+	mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $< $(LIB_OBJ) -o $@
+
 # Tests with undefined-behavior and std-library bounds checks
 check:
 	$(MAKE) MODE=check test
@@ -73,4 +90,4 @@ clean:
 	rm -rf build
 
 # Rebuild .o files when a header they include changes
--include $(OBJ:.o=.d) $(TEST_BINS:.exe=.d)
+-include $(OBJ:.o=.d) $(TEST_BINS:.exe=.d) $(BUILD)/profile.d

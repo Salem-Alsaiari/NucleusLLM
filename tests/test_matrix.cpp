@@ -8,40 +8,8 @@
 #include <string>
 
 #include "matrix.h"
+#include "test_util.h"
 
-static bool near(double a, double b, double tol = 1e-9) {
-    return std::abs(a - b) < tol;
-}
-
-static bool near(const Matrix& A, const Matrix& B, double tol = 1e-9) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) return false;
-    for (std::size_t i = 0; i < A.rows(); i++)
-        for (std::size_t j = 0; j < A.cols(); j++)
-            if (!near(A(i, j), B(i, j), tol)) return false;
-    return true;
-}
-
-template <typename F>
-static bool throws(F f) {
-    try { f(); } catch (const std::exception&) { return true; }
-    return false;
-}
-
-// Numerical gradient of scalar f at X: (f(X+h) - f(X-h)) / 2h per element.
-// Compare your hand-written backward passes against this.
-static Matrix numerical_grad(const std::function<double(const Matrix&)>& f,
-                             Matrix X, double h = 1e-5) {
-    Matrix G(X.rows(), X.cols());
-    for (std::size_t i = 0; i < X.rows(); i++)
-        for (std::size_t j = 0; j < X.cols(); j++) {
-            double orig = X(i, j);
-            X(i, j) = orig + h; double up = f(X);
-            X(i, j) = orig - h; double down = f(X);
-            X(i, j) = orig;
-            G(i, j) = (up - down) / (2 * h);
-        }
-    return G;
-}
 
 int main() {
     Matrix A = Matrix{{1, 2, 3}, {4, 5, 6}};
@@ -96,8 +64,8 @@ int main() {
     // GELU: known values, ~x for large x, ~0 for very negative x
     Matrix ge = gelu(Matrix{{0, 1, -1, 10, -10}});
     assert(near(ge(0, 0), 0.0));
-    assert(near(ge(0, 1), 0.8411919906082768, 1e-12));
-    assert(near(ge(0, 2), -0.15880800939172324, 1e-12));
+    assert(near(ge(0, 1), 0.8411919906082768));
+    assert(near(ge(0, 2), -0.15880800939172324));
     assert(near(ge(0, 3), 10.0) && near(ge(0, 4), 0.0));
 
     // Layer norm: each row ends with mean 0, variance ~1
@@ -155,7 +123,7 @@ int main() {
 
     // Gradient checker self-test: d/dv1 of dot(v1, v2) is v2
     Matrix g = numerical_grad([&](const Matrix& x) { return dot(x, v2); }, v1);
-    assert(near(g, v2, 1e-6));
+    assert(near(g, v2, 1e-2));
 
     // List constructor rejects ragged rows and empty lists
     assert(throws([] { Matrix{{1, 2}, {3}}; }));
@@ -176,6 +144,52 @@ int main() {
     catch (const std::invalid_argument& e) {
         assert(std::string(e.what()).find("2x3 and 2x3") != std::string::npos);
     }
+
+    // multiply_at / multiply_bt match multiply with an explicit transpose.
+    // Inner sizes 3, 8 and 13 cover "less than", "exactly" and "past" the
+    // 8-wide chunks multiply_bt works in.
+    std::mt19937 trng(7);
+    for (std::size_t inner : {3, 8, 13}) {
+        Matrix P = Matrix::random(inner, 5, trng, 1.0);  // inner x 5
+        Matrix Q = Matrix::random(inner, 4, trng, 1.0);  // inner x 4
+        Matrix at = multiply_at(P, Q);
+        Matrix at_ref = multiply(transpose(P), Q);
+        assert(at.rows() == 5 && at.cols() == 4);
+        for (std::size_t i = 0; i < 5; i++)
+            for (std::size_t j = 0; j < 4; j++) assert(at(i, j) == at_ref(i, j));  // exact
+
+        Matrix R = Matrix::random(6, inner, trng, 1.0);  // 6 x inner
+        Matrix S = Matrix::random(3, inner, trng, 1.0);  // 3 x inner
+        Matrix bt = multiply_bt(R, S);
+        assert(bt.rows() == 6 && bt.cols() == 3);
+        assert(near(bt, multiply(R, transpose(S))));
+    }
+    // Sizes around the kernel's 4 x 16 tiles: exact tiles, one short, one
+    // past, and leftover rows and columns together. Checked against a plain
+    // triple loop that doesn't share any code with the kernel.
+    auto reference = [](const Matrix& X, const Matrix& Y) {
+        Matrix Z(X.rows(), Y.cols());
+        for (std::size_t i = 0; i < X.rows(); i++)
+            for (std::size_t j = 0; j < Y.cols(); j++) {
+                double sum = 0.0;
+                for (std::size_t k = 0; k < X.cols(); k++) sum += X(i, k) * Y(k, j);
+                Z(i, j) = static_cast<Scalar>(sum);
+            }
+        return Z;
+    };
+    struct Size { std::size_t n, inner, m; };
+    for (Size sz : {Size{4, 1, 16}, Size{3, 5, 15}, Size{5, 7, 17}, Size{8, 13, 32},
+                    Size{9, 20, 37}, Size{1, 1, 1}, Size{12, 64, 48}}) {
+        Matrix X = Matrix::random(sz.n, sz.inner, trng, 1.0);
+        Matrix Y = Matrix::random(sz.inner, sz.m, trng, 1.0);
+        Matrix ref = reference(X, Y);
+        assert(near(multiply(X, Y), ref));
+        assert(near(multiply_at(transpose(X), Y), ref));
+        assert(near(multiply_bt(X, transpose(Y)), ref));
+    }
+
+    assert(throws([&] { multiply_at(Matrix(2, 3), Matrix(3, 2)); }));
+    assert(throws([&] { multiply_bt(Matrix(2, 3), Matrix(3, 2)); }));
 
     // Random: same seed gives same weights, values are not all equal
     std::mt19937 rng1(42), rng2(42);

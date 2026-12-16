@@ -6,17 +6,20 @@
 
 #undef NDEBUG  // keep asserts on even in optimized builds
 #include <cassert>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <stdexcept>
 
 #include "matrix.h"
 
-inline bool near(double a, double b, double tol = 1e-9) {
-    return std::abs(a - b) < tol;
+// Matrices hold float (about 7 significant digits), so compare relative to
+// the size of the numbers: tol 1e-5 means "agree to about 5 digits".
+inline bool near(double a, double b, double tol = 1e-5) {
+    return std::abs(a - b) <= tol * std::max({1.0, std::abs(a), std::abs(b)});
 }
 
-inline bool near(const Matrix& A, const Matrix& B, double tol = 1e-9) {
+inline bool near(const Matrix& A, const Matrix& B, double tol = 1e-5) {
     if (A.rows() != B.rows() || A.cols() != B.cols()) return false;
     for (std::size_t i = 0; i < A.rows(); i++)
         for (std::size_t j = 0; j < A.cols(); j++)
@@ -31,8 +34,10 @@ bool throws(F f) {
 }
 
 // Numerical gradient of scalar f at X: (f(X+h) - f(X-h)) / 2h per element.
+// h is large because a float can't represent tiny steps accurately: with
+// h = 1e-5 the difference up - down would be mostly rounding error.
 inline Matrix numerical_grad(const std::function<double(const Matrix&)>& f,
-                             Matrix X, double h = 1e-5) {
+                             Matrix X, double h = 1e-2) {
     Matrix G(X.rows(), X.cols());
     for (std::size_t i = 0; i < X.rows(); i++)
         for (std::size_t j = 0; j < X.cols(); j++) {

@@ -16,9 +16,9 @@ struct Checkpoint {
 // Writes the model and tokenizer to path (parent folders are created).
 // Writes to a temporary file first and renames it, so a crash mid-write
 // can't destroy an existing checkpoint.
-// File layout: "NUCLEUS1", the 5 config sizes, the vocabulary string,
+// File layout: "NUCLEUS2", the 5 config sizes, the vocabulary string,
 // then every matrix from parameters(model) as rows, cols, values.
-// shortcut: raw native-endian doubles and uint64s, so files only load on
+// shortcut: raw native-endian floats and uint64s, so files only load on
 // little-endian machines (every normal PC); use a portable format if sharing.
 void save_checkpoint(const std::string& path, const GPT& model,
                      const CharTokenizer& tokenizer);

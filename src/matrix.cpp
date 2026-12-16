@@ -1,5 +1,6 @@
 
 #include "matrix.h"
+#include "profile.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <algorithm>
 #include <string>
+#include <cassert>
 
 // "2x3" for error messages
 static std::string shape(const Matrix& M) {
@@ -62,7 +64,7 @@ Matrix Matrix::random(std::size_t rows, std::size_t cols,
                       std::mt19937& rng, double stddev) {
     Matrix result(rows, cols);
     std::normal_distribution<double> dist(0.0, stddev);
-    for (double& x : result.data_) x = dist(rng);
+    for (Scalar& x : result.data_) x = static_cast<Scalar>(dist(rng));
     return result;
 }
 
@@ -96,7 +98,7 @@ std::size_t Matrix::cols() const {
 }
 
 // Access element (modifiable)
-double& Matrix::operator()(std::size_t row,
+Scalar& Matrix::operator()(std::size_t row,
                            std::size_t col) {
 
     if (row >= rows_ || col >= cols_) {
@@ -107,7 +109,7 @@ double& Matrix::operator()(std::size_t row,
 }
 
 // Access element (read-only)
-const double& Matrix::operator()(std::size_t row,
+const Scalar& Matrix::operator()(std::size_t row,
                                  std::size_t col) const {
 
     if (row >= rows_ || col >= cols_) {
@@ -115,6 +117,14 @@ const double& Matrix::operator()(std::size_t row,
     }
 
     return data_[row * cols_ + col];
+}
+
+Scalar* Matrix::data() {
+    return data_.data();
+}
+
+const Scalar* Matrix::data() const {
+    return data_.data();
 }
 
 // Print matrix
@@ -164,6 +174,7 @@ Matrix hadamard(const Matrix& A, const Matrix& B) {
 
 // Matrix transpose
 Matrix transpose(const Matrix& A) {
+    PROF_SCOPE("transpose");
 
     Matrix result(A.cols(), A.rows());
 
@@ -177,8 +188,64 @@ Matrix transpose(const Matrix& A) {
     return result;
 }
 
+// C += A B for row-major B (inner x m) and C (n x m). A is read as
+// A(i, k) = a[i * a_row_step + k * a_col_step], so the same code handles a
+// normal A (steps inner, 1) and a transposed one (steps 1, n) without copying.
+//
+// Register blocking: the result is computed in 4 x 16 tiles. A tile's 64 sums
+// stay in CPU registers for the whole k loop; each step loads 16 numbers of B
+// once and uses them for all 4 rows, and 4 numbers of A, each used for all 16
+// columns. The plain loop instead re-read and re-wrote a result row for every
+// k. Every C(i, j) still adds its k terms in order 0, 1, 2, ..., so results
+// are identical to the plain i-k-j loop.
+static void gemm_kernel(const Scalar* a, std::size_t a_row_step, std::size_t a_col_step,
+                        const Scalar* b, Scalar* c,
+                        std::size_t n, std::size_t inner, std::size_t m) {
+    constexpr std::size_t ROWS = 4;   // tile height
+    constexpr std::size_t COLS = 16;  // tile width: two AVX registers of floats
+
+    // Plain i-k-j loop for the leftover edges that don't fill a whole tile.
+    auto simple = [&](std::size_t i0, std::size_t i1, std::size_t j0, std::size_t j1) {
+        for (std::size_t i = i0; i < i1; i++) {
+            Scalar* c_row = c + i * m;
+            for (std::size_t k = 0; k < inner; k++) {
+                const Scalar av = a[i * a_row_step + k * a_col_step];
+                const Scalar* b_row = b + k * m;
+                for (std::size_t j = j0; j < j1; j++) c_row[j] += av * b_row[j];
+            }
+        }
+    };
+
+    const std::size_t n_tiled = n - n % ROWS;
+    const std::size_t m_tiled = m - m % COLS;
+
+    for (std::size_t i = 0; i < n_tiled; i += ROWS) {
+        for (std::size_t j = 0; j < m_tiled; j += COLS) {
+            Scalar acc[ROWS][COLS] = {};
+
+            for (std::size_t k = 0; k < inner; k++) {
+                const Scalar* b_row = b + k * m + j;
+                for (std::size_t r = 0; r < ROWS; r++) {
+                    const Scalar av = a[(i + r) * a_row_step + k * a_col_step];
+                    for (std::size_t col = 0; col < COLS; col++) {
+                        acc[r][col] += av * b_row[col];
+                    }
+                }
+            }
+
+            for (std::size_t r = 0; r < ROWS; r++) {
+                Scalar* c_row = c + (i + r) * m + j;
+                for (std::size_t col = 0; col < COLS; col++) c_row[col] += acc[r][col];
+            }
+        }
+        simple(i, i + ROWS, m_tiled, m);  // right edge of these rows
+    }
+    simple(n_tiled, n, 0, m);             // bottom rows
+}
+
 // Matrix multiplication
 Matrix multiply(const Matrix& A, const Matrix& B) {
+    PROF_SCOPE("multiply");
 
     if (A.cols() != B.rows()) {
         throw std::invalid_argument(
@@ -187,19 +254,63 @@ Matrix multiply(const Matrix& A, const Matrix& B) {
         );
     }
 
+    // Unchecked pointers are safe in the kernel: the shape check above plus
+    // its loop limits keep every index in range.
     Matrix result(A.rows(), B.cols());
+    gemm_kernel(A.data(), A.cols(), 1, B.data(), result.data(),
+                A.rows(), A.cols(), B.cols());
+    return result;
+}
 
-    for (std::size_t i = 0; i < A.rows(); i++) {
+Matrix multiply_at(const Matrix& A, const Matrix& B) {
+    PROF_SCOPE("multiply_at");
+    if (A.rows() != B.rows()) {
+        throw std::invalid_argument(
+            "multiply_at: A and B must have the same number of rows, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
 
-        for (std::size_t j = 0; j < B.cols(); j++) {
+    // result = A^T B, where A is inner x n: A^T(i, k) = A(k, i) sits at
+    // k * n + i, so the steps are 1 (rows of A^T) and n (columns of A^T).
+    Matrix result(A.cols(), B.cols());
+    gemm_kernel(A.data(), 1, A.cols(), B.data(), result.data(),
+                A.cols(), A.rows(), B.cols());
+    return result;
+}
 
-            for (std::size_t k = 0; k < A.cols(); k++) {
+Matrix multiply_bt(const Matrix& A, const Matrix& B) {
+    PROF_SCOPE("multiply_bt");
+    if (A.cols() != B.cols()) {
+        throw std::invalid_argument(
+            "multiply_bt: A and B must have the same number of columns, got " +
+            shape(A) + " and " + shape(B) + "."
+        );
+    }
 
-                result(i, j) += A(i, k) * B(k, j);
+    // result = A B^T. The kernel needs its B rows contiguous, so first copy B
+    // into transposed order ("packing", as math libraries call it). That's
+    // a small cost next to the multiply itself.
+    const std::size_t inner = A.cols();
+    const std::size_t m = B.rows();
+    const Scalar* b = B.data();
+    // Copied in 16 x 16 blocks: a plain row-by-row transpose jumps a whole
+    // row ahead on every write, which misses the cache; within a block both
+    // the reads and the writes stay in a small patch of memory.
+    constexpr std::size_t BLOCK = 16;
+    std::vector<Scalar> packed(inner * m);
+    for (std::size_t j0 = 0; j0 < m; j0 += BLOCK) {
+        const std::size_t j1 = std::min(j0 + BLOCK, m);
+        for (std::size_t k0 = 0; k0 < inner; k0 += BLOCK) {
+            const std::size_t k1 = std::min(k0 + BLOCK, inner);
+            for (std::size_t j = j0; j < j1; j++) {
+                for (std::size_t k = k0; k < k1; k++) packed[k * m + j] = b[j * inner + k];
             }
         }
     }
 
+    Matrix result(A.rows(), m);
+    gemm_kernel(A.data(), inner, 1, packed.data(), result.data(), A.rows(), inner, m);
     return result;
 }
 
@@ -251,7 +362,7 @@ Matrix softmax(const Matrix& A) {
     double max_value = A(0, 0);
 
     for (std::size_t i = 1; i < A.rows(); i++) {
-        max_value = std::max(max_value, A(i, 0));
+        max_value = std::max<double>(max_value, A(i, 0));
     }
 
     // Calculate exponentials and their sum.
@@ -272,13 +383,14 @@ Matrix softmax(const Matrix& A) {
 }
 
 Matrix softmax_rows(const Matrix& A) {
+    PROF_SCOPE("softmax_rows");
     Matrix result(A.rows(), A.cols());
 
     for (std::size_t i = 0; i < A.rows(); i++) {
         // Subtract the row max so exp() can't overflow.
         double max_value = A(i, 0);
         for (std::size_t j = 1; j < A.cols(); j++) {
-            max_value = std::max(max_value, A(i, j));
+            max_value = std::max<double>(max_value, A(i, j));
         }
 
         double sum = 0.0;
@@ -306,7 +418,7 @@ Matrix causal_mask(const Matrix& scores) {
 
     for (std::size_t i = 0; i < result.rows(); i++) {
         for (std::size_t j = i + 1; j < result.cols(); j++) {
-            result(i, j) = -std::numeric_limits<double>::infinity();
+            result(i, j) = -std::numeric_limits<Scalar>::infinity();
         }
     }
 
@@ -318,7 +430,7 @@ Matrix relu(const Matrix& A) {
 
     for (std::size_t i = 0; i < A.rows(); i++) {
         for (std::size_t j = 0; j < A.cols(); j++) {
-            result(i, j) = std::max(0.0, A(i, j));
+            result(i, j) = std::max(Scalar(0), A(i, j));
         }
     }
 
@@ -326,15 +438,19 @@ Matrix relu(const Matrix& A) {
 }
 
 Matrix gelu(const Matrix& A) {
+    PROF_SCOPE("gelu");
     // 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
-    const double k = std::sqrt(2.0 / 3.14159265358979323846);
+    // Float math on the raw arrays: tanh is the cost, and float tanh is cheaper.
+    const Scalar k = static_cast<Scalar>(std::sqrt(2.0 / 3.14159265358979323846));
+    const Scalar c = static_cast<Scalar>(0.044715);
     Matrix result(A.rows(), A.cols());
+    const Scalar* in = A.data();
+    Scalar* out = result.data();
+    const std::size_t n = A.rows() * A.cols();
 
-    for (std::size_t i = 0; i < A.rows(); i++) {
-        for (std::size_t j = 0; j < A.cols(); j++) {
-            double x = A(i, j);
-            result(i, j) = 0.5 * x * (1.0 + std::tanh(k * (x + 0.044715 * x * x * x)));
-        }
+    for (std::size_t e = 0; e < n; e++) {
+        const Scalar x = in[e];
+        out[e] = Scalar(0.5) * x * (1 + std::tanh(k * (x + c * x * x * x)));
     }
 
     return result;
@@ -342,6 +458,7 @@ Matrix gelu(const Matrix& A) {
 
 Matrix layer_norm(const Matrix& A, const Matrix& gamma,
                   const Matrix& beta, double eps) {
+    PROF_SCOPE("layer_norm");
     if (gamma.rows() != 1 || gamma.cols() != A.cols() ||
         beta.rows() != 1 || beta.cols() != A.cols()) {
         throw std::invalid_argument(
@@ -391,6 +508,7 @@ Matrix subtract(const Matrix& A, const Matrix& B) {
 }
 
 Matrix add_bias(const Matrix& A, const Matrix& bias) {
+    PROF_SCOPE("add_bias");
     if (bias.rows() != 1 || bias.cols() != A.cols()) {
         throw std::invalid_argument(
             "add_bias: bias must be 1x" + std::to_string(A.cols()) +
@@ -414,6 +532,7 @@ Matrix linear(
     const Matrix& weights,
     const Matrix& bias
 ) {
+    PROF_SCOPE("linear");
     Matrix weighted = multiply(input, weights);
 
     Matrix output = add_bias(weighted, bias);
