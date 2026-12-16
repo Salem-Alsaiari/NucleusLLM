@@ -89,9 +89,13 @@ GPT gpt_backward(const GPT& model, const GPTCache& cache, const Matrix& dlogits)
 
 // One training step's worth of math: forward, cross-entropy against
 // targets (the next token for each position), and all gradients.
+// ids and targets may hold num_windows equal windows back to back (see
+// gpt_forward_cached); the loss is then the mean over all of them, so it
+// equals the average of each window's own loss, and the same for gradients.
 struct LossAndGrads { double loss; GPT grads; };
 LossAndGrads gpt_loss_and_grads(const GPT& model,
                                 const std::vector<std::size_t>& ids,
-                                const std::vector<std::size_t>& targets);
+                                const std::vector<std::size_t>& targets,
+                                std::size_t num_windows = 1);
 
 #endif

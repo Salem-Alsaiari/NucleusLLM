@@ -179,7 +179,8 @@ int main() {
     };
     struct Size { std::size_t n, inner, m; };
     for (Size sz : {Size{4, 1, 16}, Size{3, 5, 15}, Size{5, 7, 17}, Size{8, 13, 32},
-                    Size{9, 20, 37}, Size{1, 1, 1}, Size{12, 64, 48}}) {
+                    Size{9, 20, 37}, Size{1, 1, 1}, Size{12, 64, 48},
+                    Size{203, 100, 130}}) {  // big enough to run on threads
         Matrix X = Matrix::random(sz.n, sz.inner, trng, 1.0);
         Matrix Y = Matrix::random(sz.inner, sz.m, trng, 1.0);
         Matrix ref = reference(X, Y);
@@ -198,6 +199,18 @@ int main() {
     assert(!near(w1(0, 0), w1(0, 1)));
     Matrix w3 = Matrix::random(4, 5, rng1);  // rng moved on, so different
     assert(!near(w1, w3));
+
+    // ---- slice_block / paste_block ----
+    {
+        Matrix M = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
+        Matrix b = slice_block(M, 1, 2, 1, 2);
+        assert(near(b, Matrix{{5, 6}, {8, 9}}));
+        Matrix Z(3, 3);
+        paste_block(Z, b, 0, 1);
+        assert(near(Z, Matrix{{0, 5, 6}, {0, 8, 9}, {0, 0, 0}}));
+        assert(throws([&] { slice_block(M, 2, 2, 0, 1); }));
+        assert(throws([&] { paste_block(Z, b, 2, 0); }));
+    }
 
     std::cout << "All matrix tests passed.\n";
     return 0;

@@ -72,8 +72,8 @@ train: release
 generate: release
 	./build/release/tinyllm.exe generate $(ARGS)
 
-# Per-function timing at a chosen model size (defaults: 256 4 128 8), e.g.
-#   make profile ARGS="512 6 256 8"    (d_model layers seq_len heads)
+# Per-function timing at a chosen model size (defaults: 256 4 128 8 2048), e.g.
+#   make profile ARGS="512 6 256 8 4096"    (d_model layers seq_len heads vocab)
 profile:
 	$(MAKE) MODE=profile build/profile/profile.exe
 	./build/profile/profile.exe $(ARGS)

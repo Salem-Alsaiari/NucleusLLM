@@ -70,6 +70,7 @@ Matrix Matrix::random(std::size_t rows, std::size_t cols,
 
 Matrix& Matrix::operator+=(const Matrix& other) {
     require_same_shape(*this, other, "operator+=");
+    #pragma omp parallel for if (data_.size() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < data_.size(); i++) data_[i] += other.data_[i];
     return *this;
 }
@@ -147,6 +148,7 @@ Matrix add(const Matrix& A, const Matrix& B) {
 
     Matrix result(A.rows(), A.cols());
 
+    #pragma omp parallel for if (A.rows() * A.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < A.rows(); i++) {
         for (std::size_t j = 0; j < A.cols(); j++) {
 
@@ -192,55 +194,74 @@ Matrix transpose(const Matrix& A) {
 // A(i, k) = a[i * a_row_step + k * a_col_step], so the same code handles a
 // normal A (steps inner, 1) and a transposed one (steps 1, n) without copying.
 //
-// Register blocking: the result is computed in 4 x 16 tiles. A tile's 64 sums
+// Register blocking: the result is computed in 6 x 16 tiles. A tile's 96 sums
 // stay in CPU registers for the whole k loop; each step loads 16 numbers of B
-// once and uses them for all 4 rows, and 4 numbers of A, each used for all 16
-// columns. The plain loop instead re-read and re-wrote a result row for every
-// k. Every C(i, j) still adds its k terms in order 0, 1, 2, ..., so results
-// are identical to the plain i-k-j loop.
+// once and uses them for all 6 rows, and 6 numbers of A, each used for all 16
+// columns. Every C(i, j) still adds its k terms in order 0, 1, 2, ..., so
+// results are identical to the plain i-k-j loop.
+
+// One ROWS x 16 tile of c += a * b, kept in registers for the whole k loop.
+// ROWS is a template argument so the compiler fully unrolls the tile into
+// ROWS x 2 AVX accumulators.
+template <std::size_t ROWS>
+static inline void gemm_tile(const Scalar* a, std::size_t a_row_step, std::size_t a_col_step,
+                             const Scalar* b, Scalar* c, std::size_t inner, std::size_t m) {
+    constexpr std::size_t COLS = 16;  // two AVX registers of floats
+    Scalar acc[ROWS][COLS] = {};
+    for (std::size_t k = 0; k < inner; k++) {
+        const Scalar* b_row = b + k * m;
+        for (std::size_t r = 0; r < ROWS; r++) {
+            const Scalar av = a[r * a_row_step + k * a_col_step];
+            for (std::size_t col = 0; col < COLS; col++) acc[r][col] += av * b_row[col];
+        }
+    }
+    for (std::size_t r = 0; r < ROWS; r++) {
+        for (std::size_t col = 0; col < COLS; col++) c[r * m + col] += acc[r][col];
+    }
+}
+
 static void gemm_kernel(const Scalar* a, std::size_t a_row_step, std::size_t a_col_step,
                         const Scalar* b, Scalar* c,
                         std::size_t n, std::size_t inner, std::size_t m) {
-    constexpr std::size_t ROWS = 4;   // tile height
-    constexpr std::size_t COLS = 16;  // tile width: two AVX registers of floats
-
-    // Plain i-k-j loop for the leftover edges that don't fill a whole tile.
-    auto simple = [&](std::size_t i0, std::size_t i1, std::size_t j0, std::size_t j1) {
-        for (std::size_t i = i0; i < i1; i++) {
-            Scalar* c_row = c + i * m;
-            for (std::size_t k = 0; k < inner; k++) {
-                const Scalar av = a[i * a_row_step + k * a_col_step];
-                const Scalar* b_row = b + k * m;
-                for (std::size_t j = j0; j < j1; j++) c_row[j] += av * b_row[j];
-            }
-        }
-    };
-
-    const std::size_t n_tiled = n - n % ROWS;
+    // 6 x 16 = 12 accumulator registers of the 16 AVX2 has, leaving room for
+    // the two b loads and the a broadcast. Each k step does 12 FMAs for 8
+    // loads; 4 x 16 did 8 FMAs for 6, and 8 x 8 would do 8 for 9 (load-bound).
+    constexpr std::size_t ROWS = 6;
+    constexpr std::size_t COLS = 16;
     const std::size_t m_tiled = m - m % COLS;
 
-    for (std::size_t i = 0; i < n_tiled; i += ROWS) {
+    // Each strip of ROWS result rows is independent, so strips can go to
+    // different threads. Only worth it for big multiplies: starting the
+    // threads costs a few microseconds. Inside another parallel loop (e.g.
+    // the per-head attention loop) OpenMP runs this serially by default.
+    const std::ptrdiff_t strips = static_cast<std::ptrdiff_t>((n + ROWS - 1) / ROWS);
+    const bool big = static_cast<double>(n) * inner * m > 2e6;
+    #pragma omp parallel for if (big)
+    for (std::ptrdiff_t strip = 0; strip < strips; strip++) {
+        const std::size_t i = static_cast<std::size_t>(strip) * ROWS;
+        const std::size_t rows = std::min(ROWS, n - i);
+        const Scalar* a_i = a + i * a_row_step;
+        Scalar* c_i = c + i * m;
         for (std::size_t j = 0; j < m_tiled; j += COLS) {
-            Scalar acc[ROWS][COLS] = {};
-
-            for (std::size_t k = 0; k < inner; k++) {
-                const Scalar* b_row = b + k * m + j;
-                for (std::size_t r = 0; r < ROWS; r++) {
-                    const Scalar av = a[(i + r) * a_row_step + k * a_col_step];
-                    for (std::size_t col = 0; col < COLS; col++) {
-                        acc[r][col] += av * b_row[col];
-                    }
-                }
-            }
-
-            for (std::size_t r = 0; r < ROWS; r++) {
-                Scalar* c_row = c + (i + r) * m + j;
-                for (std::size_t col = 0; col < COLS; col++) c_row[col] += acc[r][col];
+            switch (rows) {  // leftover rows still get a register tile
+                case 6: gemm_tile<6>(a_i, a_row_step, a_col_step, b + j, c_i + j, inner, m); break;
+                case 5: gemm_tile<5>(a_i, a_row_step, a_col_step, b + j, c_i + j, inner, m); break;
+                case 4: gemm_tile<4>(a_i, a_row_step, a_col_step, b + j, c_i + j, inner, m); break;
+                case 3: gemm_tile<3>(a_i, a_row_step, a_col_step, b + j, c_i + j, inner, m); break;
+                case 2: gemm_tile<2>(a_i, a_row_step, a_col_step, b + j, c_i + j, inner, m); break;
+                default: gemm_tile<1>(a_i, a_row_step, a_col_step, b + j, c_i + j, inner, m); break;
             }
         }
-        simple(i, i + ROWS, m_tiled, m);  // right edge of these rows
+        // Right edge (m not a multiple of 16): plain i-k-j loop.
+        for (std::size_t r = 0; r < rows; r++) {
+            Scalar* c_row = c_i + r * m;
+            for (std::size_t k = 0; k < inner; k++) {
+                const Scalar av = a_i[r * a_row_step + k * a_col_step];
+                const Scalar* b_row = b + k * m;
+                for (std::size_t j = m_tiled; j < m; j++) c_row[j] += av * b_row[j];
+            }
+        }
     }
-    simple(n_tiled, n, 0, m);             // bottom rows
 }
 
 // Matrix multiplication
@@ -317,6 +338,7 @@ Matrix multiply_bt(const Matrix& A, const Matrix& B) {
 Matrix scale(const Matrix& A, double scalar) {
     Matrix result(A.rows(), A.cols());
 
+    #pragma omp parallel for if (A.rows() * A.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < A.rows(); i++) {
         for (std::size_t j = 0; j < A.cols(); j++) {
             result(i, j) = A(i, j) * scalar;
@@ -386,6 +408,7 @@ Matrix softmax_rows(const Matrix& A) {
     PROF_SCOPE("softmax_rows");
     Matrix result(A.rows(), A.cols());
 
+    #pragma omp parallel for if (A.rows() * A.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < A.rows(); i++) {
         // Subtract the row max so exp() can't overflow.
         double max_value = A(i, 0);
@@ -448,6 +471,7 @@ Matrix gelu(const Matrix& A) {
     Scalar* out = result.data();
     const std::size_t n = A.rows() * A.cols();
 
+    #pragma omp parallel for if (n >= PARALLEL_MIN)
     for (std::size_t e = 0; e < n; e++) {
         const Scalar x = in[e];
         out[e] = Scalar(0.5) * x * (1 + std::tanh(k * (x + c * x * x * x)));
@@ -470,6 +494,7 @@ Matrix layer_norm(const Matrix& A, const Matrix& gamma,
     Matrix result(A.rows(), A.cols());
     const double n = static_cast<double>(A.cols());
 
+    #pragma omp parallel for if (A.rows() * A.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < A.rows(); i++) {
         double mean = 0.0;
         for (std::size_t j = 0; j < A.cols(); j++) mean += A(i, j);
@@ -518,6 +543,7 @@ Matrix add_bias(const Matrix& A, const Matrix& bias) {
 
     Matrix result(A.rows(), A.cols());
 
+    #pragma omp parallel for if (A.rows() * A.cols() >= PARALLEL_MIN)
     for (std::size_t i = 0; i < A.rows(); i++) {
         for (std::size_t j = 0; j < A.cols(); j++) {
             result(i, j) = A(i, j) + bias(0, j);
@@ -601,6 +627,38 @@ Matrix slice_cols(const Matrix& A, std::size_t start, std::size_t count) {
     }
 
     return result;
+}
+
+Matrix slice_block(const Matrix& A, std::size_t row, std::size_t rows,
+                   std::size_t col, std::size_t cols) {
+    if (rows == 0 || cols == 0 || row > A.rows() || rows > A.rows() - row ||
+        col > A.cols() || cols > A.cols() - col) {
+        throw std::out_of_range(
+            "slice_block: a " + std::to_string(rows) + "x" + std::to_string(cols) +
+            " block at (" + std::to_string(row) + ", " + std::to_string(col) +
+            ") does not fit in a " + shape(A) + " matrix."
+        );
+    }
+    Matrix result(rows, cols);
+    for (std::size_t i = 0; i < rows; i++) {
+        const Scalar* from = A.data() + (row + i) * A.cols() + col;
+        std::copy(from, from + cols, result.data() + i * cols);
+    }
+    return result;
+}
+
+void paste_block(Matrix& dst, const Matrix& src, std::size_t row, std::size_t col) {
+    if (row > dst.rows() || src.rows() > dst.rows() - row ||
+        col > dst.cols() || src.cols() > dst.cols() - col) {
+        throw std::out_of_range(
+            "paste_block: a " + shape(src) + " block at (" + std::to_string(row) +
+            ", " + std::to_string(col) + ") does not fit in a " + shape(dst) + " matrix."
+        );
+    }
+    for (std::size_t i = 0; i < src.rows(); i++) {
+        const Scalar* from = src.data() + i * src.cols();
+        std::copy(from, from + src.cols(), dst.data() + (row + i) * dst.cols() + col);
+    }
 }
 
 Matrix concat_cols(const std::vector<Matrix>& parts) {

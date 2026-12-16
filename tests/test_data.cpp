@@ -25,6 +25,22 @@ int main() {
     assert(throws([] { load_text("definitely/not/a/real/file.txt"); }));
     std::string empty = write_temp("nucleus_test_empty.txt", "");
     assert(throws([&] { load_text(empty); }));
+    // End-of-text markers and the blank lines around them become one byte,
+    // which BPE keeps as a single token.
+    std::string eot = write_temp("nucleus_test_eot.txt",
+        "One.\r\n<|endoftext|>\r\n\n\nTwo\nlines.\n<|endoftext|>\n");
+    const std::string E(1, END_OF_TEXT);
+    assert(load_text(eot) == "One." + E + "Two\nlines." + E);
+    std::string story = load_text(eot);
+    Tokenizer bpe(story + story + story, 20);
+    std::vector<std::size_t> ids = bpe.encode(story);
+    std::size_t marks = 0;
+    for (std::size_t id : ids) marks += bpe.token_text(id) == E;
+    assert(marks == 2 && bpe.decode(ids) == story);
+    std::string reserved = write_temp("nucleus_test_reserved.txt", "a" + E + "b");
+    assert(throws([&] { load_text(reserved); }));
+    std::filesystem::remove(eot);
+    std::filesystem::remove(reserved);
     std::filesystem::remove(crlf);
     std::filesystem::remove(lone_r);
     std::filesystem::remove(empty);

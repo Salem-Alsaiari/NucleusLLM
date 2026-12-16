@@ -3,20 +3,26 @@
 #define MATRIX_H
 
 #include <cstddef>
-#include <vector>
 #include <iosfwd>
 #include <initializer_list>
 #include <random>
+#include <vector>
+
+#include "pool.h"
 
 // Element type of every matrix. float halves memory and doubles how many
 // numbers one SIMD instruction handles; real LLMs train in float32 or lower.
 using Scalar = float;
 
+// Element-wise and row-by-row loops over at least this many numbers run on
+// all threads; smaller ones aren't worth starting threads for.
+constexpr std::size_t PARALLEL_MIN = 1 << 15;
+
 class Matrix {
 private:
     std::size_t rows_;
     std::size_t cols_;
-    std::vector<Scalar> data_;
+    std::vector<Scalar, PoolAllocator<Scalar>> data_;  // pooled: see pool.h
 
 public:
     // Constructor
@@ -107,6 +113,13 @@ Matrix slice_rows(const Matrix& A, std::size_t start, std::size_t count);
 
 // Columns start .. start+count-1 of A.
 Matrix slice_cols(const Matrix& A, std::size_t start, std::size_t count);
+
+// The block of A at rows row .. row+rows-1, columns col .. col+cols-1.
+Matrix slice_block(const Matrix& A, std::size_t row, std::size_t rows,
+                   std::size_t col, std::size_t cols);
+
+// Copies src into dst with src's top-left corner at (row, col).
+void paste_block(Matrix& dst, const Matrix& src, std::size_t row, std::size_t col);
 
 // Places matrices side by side; all must have the same number of rows.
 Matrix concat_cols(const std::vector<Matrix>& parts);
