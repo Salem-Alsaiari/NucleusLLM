@@ -2,6 +2,7 @@
 #include <cassert>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "tokenizer.h"
@@ -111,6 +112,26 @@ int main() {
     std::string old_order = std::string("\xC3") + "ab";
     Tokenizer old_tok = Tokenizer::from_parts(old_order, {});
     assert((old_tok.encode("a\xC3") == Ids{1, 0}));
+
+    // ---- Long text is encoded in ~8 MB pieces: the cuts change nothing ----
+    // ~9 MB, so the run cuts near 8 MB (inside a word, then moved to a '.').
+    // Reference: cut by hand at a '.' near 3 MB, both halves under 8 MB.
+    {
+        const std::string sentences[] = {"The cat sat on 12 mats. ", "Tom ran far away.\n",
+                                         "A dog, a frog and 345 logs. "};
+        std::string big;
+        for (std::size_t k = 0; big.size() < (std::size_t{9} << 20); k++) big += sentences[k % 3];
+        Tokenizer bpe(big.substr(0, 4000), 120);
+        const std::size_t cut = big.find('.', std::size_t{3} << 20);
+        Ids expected = bpe.encode(big.substr(0, cut));
+        Ids rest = bpe.encode(big.substr(cut));
+        expected.insert(expected.end(), rest.begin(), rest.end());
+        assert(bpe.encode(big) == expected);
+
+        // An unknown byte in a later piece still throws.
+        big[big.size() - 2] = 'z';
+        assert(throws([&] { bpe.encode(big); }));
+    }
 
     std::cout << "All tokenizer tests passed.\n";
     return 0;

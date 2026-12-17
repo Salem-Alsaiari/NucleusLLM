@@ -7,7 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "backward.h"
 #include "checkpoint.h"
+#include "optimizer.h"
 
 namespace fs = std::filesystem;
 
@@ -106,6 +108,60 @@ int main() {
     bad[first_merge_at] = static_cast<char>(200);   // left id of merge 0 -> 200
     std::ofstream(bpe_path, std::ios::binary) << bad;
     assert(throws([&] { load_checkpoint(bpe_path); }));
+
+    // ---- training state: stop + resume == one unbroken run ----
+    {
+        const GPTConfig cfg{tok.vocab_size(), 8, 2, 2, 6};
+        const std::vector<std::size_t> ids = {0, 1, 2, 3, 4, 5}, targets = {1, 2, 3, 4, 5, 0};
+        // One "training step" that also uses the generator, like train does.
+        auto train_step = [&](GPT& m, Adam& a, std::mt19937& r) {
+            GPT g = gpt_loss_and_grads(m, ids, targets).grads;
+            clip_grad_norm(g, 1.0);
+            a.set_learning_rate(0.01 + 0.001 * static_cast<double>(r() % 10));
+            a.step(m, g);
+        };
+
+        std::mt19937 rng_a(5);
+        GPT unbroken = GPT::random(cfg, rng_a, 0.5);
+        Adam adam_a(cfg, 0.01);
+        for (int s = 0; s < 6; s++) train_step(unbroken, adam_a, rng_a);
+
+        std::mt19937 rng_b(5);
+        GPT first = GPT::random(cfg, rng_b, 0.5);
+        Adam adam_b(cfg, 0.01);
+        for (int s = 0; s < 3; s++) train_step(first, adam_b, rng_b);
+        std::string state_path = (dir / "model.bin.state").string();
+        save_train_state(state_path, 3, rng_b, first, adam_b);
+
+        // A fresh process: new model, optimizer and generator, then load.
+        std::mt19937 rng_c(999);
+        GPT resumed(cfg);
+        Adam adam_c(cfg, 0.01);
+        assert(load_train_state(state_path, rng_c, resumed, adam_c) == 3);
+        assert(adam_c.steps() == 3);
+        for (int s = 0; s < 3; s++) train_step(resumed, adam_c, rng_c);
+
+        std::vector<const Matrix*> want = parameters(static_cast<const GPT&>(unbroken));
+        std::vector<const Matrix*> got = parameters(static_cast<const GPT&>(resumed));
+        for (std::size_t k = 0; k < want.size(); k++) assert(same(*want[k], *got[k]));
+        assert(rng_a() == rng_c());
+
+        // Wrong shapes, a cut-off file and a non-state file are rejected,
+        // and leave the model untouched.
+        GPT other(GPTConfig{tok.vocab_size(), 4, 2, 2, 6});
+        Adam adam_o(other.config);
+        assert(throws([&] { load_train_state(state_path, rng_c, other, adam_o); }));
+        std::ifstream sf(state_path, std::ios::binary);
+        std::string full((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+        sf.close();
+        std::ofstream(state_path, std::ios::binary | std::ios::trunc)
+            << full.substr(0, full.size() - 10);
+        GPT before = resumed;
+        assert(throws([&] { load_train_state(state_path, rng_c, resumed, adam_c); }));
+        assert(same(before.W_out, resumed.W_out));
+        assert(throws([&] { load_train_state(path, rng_c, resumed, adam_c); }));
+        assert(throws([&] { load_train_state((dir / "missing").string(), rng_c, resumed, adam_c); }));
+    }
 
     fs::remove_all(dir);
     std::cout << "All checkpoint tests passed.\n";

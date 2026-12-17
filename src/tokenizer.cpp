@@ -1,5 +1,7 @@
 #include "tokenizer.h"
 
+#include <algorithm>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -19,7 +21,7 @@ static bool is_digit(unsigned char c) {
 // Calls f on each chunk of text, in order (see tokenizer.h). The chunks
 // joined back together are exactly text.
 template <typename F>
-static void for_each_chunk(const std::string& text, F f) {
+static void for_each_chunk(std::string_view text, F f) {
     const std::size_t n = text.size();
     std::size_t i = 0;
     while (i < n) {
@@ -37,7 +39,7 @@ static void for_each_chunk(const std::string& text, F f) {
         } else {
             i++;  // anything else is a chunk of its own
         }
-        f(std::string_view(text).substr(start, i - start));
+        f(text.substr(start, i - start));
     }
 }
 
@@ -224,16 +226,51 @@ std::vector<std::size_t> Tokenizer::encode_chunk(const std::string& chunk) const
 std::vector<std::size_t> Tokenizer::encode(const std::string& text) const {
     if (merges_.empty()) return encode_chunk(text);  // characters only
 
-    // Text repeats the same words constantly, so encode each distinct chunk
-    // once. The cache lives only for this call, so encode stays thread-safe.
-    std::unordered_map<std::string, std::vector<std::size_t>> cache;
+    // Cut the text into ~8 MB pieces and encode them in parallel. Each cut is
+    // just before a byte that isn't a letter, digit or space: such a byte
+    // always ends the chunk before it and starts its own, so the pieces
+    // joined give exactly what one pass over the whole text would.
+    const std::size_t PIECE = std::size_t{8} << 20;
+    std::vector<std::size_t> cuts{0};
+    while (cuts.back() < text.size()) {
+        std::size_t c = std::min(cuts.back() + PIECE, text.size());
+        while (c < text.size() && (is_letter(text[c]) || is_digit(text[c]) || text[c] == ' ')) c++;
+        cuts.push_back(c);
+    }
+
+    const long pieces = static_cast<long>(cuts.size() - 1);
+    std::vector<std::vector<std::size_t>> parts(pieces);
+    std::vector<std::exception_ptr> errors(pieces);  // an exception can't leave an omp loop
+    #pragma omp parallel for schedule(dynamic)
+    for (long p = 0; p < pieces; p++) {
+        try {
+            // Text repeats the same words constantly, so encode each distinct
+            // chunk once. The cache is local, so encode stays thread-safe.
+            std::unordered_map<std::string, std::vector<std::size_t>> cache;
+            std::vector<std::size_t>& ids = parts[p];
+            const std::string_view piece = std::string_view(text).substr(cuts[p], cuts[p + 1] - cuts[p]);
+            ids.reserve(piece.size() / 3);
+            for_each_chunk(piece, [&](std::string_view chunk) {
+                auto [it, inserted] = cache.try_emplace(std::string(chunk));
+                if (inserted) it->second = encode_chunk(it->first);
+                ids.insert(ids.end(), it->second.begin(), it->second.end());
+            });
+        } catch (...) {
+            errors[p] = std::current_exception();
+        }
+    }
+    for (const std::exception_ptr& e : errors) {
+        if (e) std::rethrow_exception(e);  // the first one in text order
+    }
+
+    std::size_t total = 0;
+    for (const auto& part : parts) total += part.size();
     std::vector<std::size_t> ids;
-    ids.reserve(text.size() / 3);
-    for_each_chunk(text, [&](std::string_view chunk) {
-        auto [it, inserted] = cache.try_emplace(std::string(chunk));
-        if (inserted) it->second = encode_chunk(it->first);
-        ids.insert(ids.end(), it->second.begin(), it->second.end());
-    });
+    ids.reserve(total);
+    for (auto& part : parts) {
+        ids.insert(ids.end(), part.begin(), part.end());
+        std::vector<std::size_t>().swap(part);  // free as we go: GBs of text
+    }
     return ids;
 }
 

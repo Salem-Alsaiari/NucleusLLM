@@ -27,6 +27,14 @@ public:
     std::size_t steps() const;
     double learning_rate() const;
     void set_learning_rate(double lr);
+
+    // The running averages and step count, for saving and resuming training
+    // (see save_train_state). They have the model's shapes.
+    const GPT& first_moments() const { return m_; }
+    const GPT& second_moments() const { return v_; }
+    GPT& first_moments() { return m_; }
+    GPT& second_moments() { return v_; }
+    void set_steps(std::size_t steps) { steps_ = steps; }
 };
 
 // Learning rate for step (1-based) of total_steps, the schedule GPT-style

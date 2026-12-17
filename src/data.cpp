@@ -1,9 +1,11 @@
 #include "data.h"
 
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 
 std::string load_text(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
@@ -43,13 +45,35 @@ std::string load_text(const std::string& path) {
 
 Dataset make_dataset(const std::string& text, double val_fraction,
                      std::size_t vocab_size) {
+    // shortcut: merges are learned from the first 200 MB only, because
+    // learning is single-threaded and slow on GBs of text, and common pairs
+    // are already clear by then. Raise it if a bigger vocab needs more text.
+    const std::size_t TOKENIZER_SAMPLE = std::size_t{200} << 20;
+    if (text.size() <= TOKENIZER_SAMPLE) {
+        return make_dataset(text, val_fraction, Tokenizer(text, vocab_size));
+    }
+    // The base vocabulary still needs every byte of the whole text, or encode
+    // would reject ones that only appear later: append the missing ones.
+    std::string sample = text.substr(0, TOKENIZER_SAMPLE);
+    std::array<bool, 256> seen{};
+    for (char c : sample) seen[static_cast<unsigned char>(c)] = true;
+    for (char c : text) {
+        if (!seen[static_cast<unsigned char>(c)]) {
+            seen[static_cast<unsigned char>(c)] = true;
+            sample += c;
+        }
+    }
+    return make_dataset(text, val_fraction, Tokenizer(sample, vocab_size));
+}
+
+Dataset make_dataset(const std::string& text, double val_fraction,
+                     const Tokenizer& tokenizer) {
     if (!(val_fraction > 0.0 && val_fraction < 1.0)) {
         throw std::invalid_argument(
             "make_dataset: val_fraction must be between 0 and 1."
         );
     }
 
-    Tokenizer tokenizer(text, vocab_size);
     std::vector<std::size_t> ids = tokenizer.encode(text);
 
     std::size_t n_val = static_cast<std::size_t>(
@@ -62,9 +86,11 @@ Dataset make_dataset(const std::string& text, double val_fraction,
     }
     std::size_t n_train = ids.size() - n_val;
 
-    return {tokenizer,
-            std::vector<std::size_t>(ids.begin(), ids.begin() + n_train),
-            std::vector<std::size_t>(ids.begin() + n_train, ids.end())};
+    // Copy only the held-out tail and reuse ids as the training part, so a
+    // multi-GB text isn't held twice.
+    std::vector<std::size_t> val(ids.begin() + n_train, ids.end());
+    ids.resize(n_train);
+    return {tokenizer, std::move(ids), std::move(val)};
 }
 
 Window random_window(const std::vector<std::size_t>& data, std::size_t seq_len,

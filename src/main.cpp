@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,8 @@ struct TrainOptions {
     double learning_rate = 3e-3;    // peak, reached after warmup
     std::size_t warmup = 100;       // steps of linear warmup (capped at the run length)
     double clip = 1.0;              // max gradient norm
+    std::size_t save_every = 500;   // steps between saves of model + training state
+    bool resume = false;            // continue from the saved model + state
 };
 
 const std::size_t EVAL_EVERY = 100;   // steps between progress reports
@@ -56,43 +59,75 @@ static double estimate_loss(const GPT& model, const std::vector<std::size_t>& da
 }
 
 // tinyllm train [text file] [steps] [model file] [--options]
+// Saves the model every save_every steps and at the end, plus a training
+// state file (model file + ".state") that --resume continues from.
 static void train(const std::string& path, std::size_t steps,
                   const std::string& model_path, const TrainOptions& opt) {
+    const std::string state_path = model_path + ".state";
     std::string text = load_text(path);
-    if (opt.vocab_size > 0) std::cout << "Learning " << opt.vocab_size << " BPE tokens...\n";
-    Dataset data = make_dataset(text, 0.1, opt.vocab_size);
+
+    // Resuming: sizes and tokenizer come from the saved model, so the same
+    // text gives the same token ids as before.
+    std::optional<Checkpoint> saved;
+    if (opt.resume) saved = load_checkpoint(model_path);
+    if (!saved && opt.vocab_size > 0) {
+        std::cout << "Learning " << opt.vocab_size << " BPE tokens...\n";
+    }
+    Dataset data = saved ? make_dataset(text, 0.1, saved->tokenizer)
+                         : make_dataset(text, 0.1, opt.vocab_size);
     const double tokens = static_cast<double>(data.train.size() + data.val.size());
     std::cout << "Loaded " << path << ": vocab " << data.tokenizer.vocab_size()
               << ", " << data.train.size() << " train / " << data.val.size()
               << " held-out tokens (" << static_cast<double>(text.size()) / tokens
               << " characters per token)\n";
+    std::string().swap(text);  // free it: GBs for the full dataset
 
     // GPT's constructor checks the sizes (e.g. heads must divide d_model).
-    GPTConfig config{data.tokenizer.vocab_size(), opt.d_model, opt.num_heads,
-                     opt.num_layers, opt.seq_len};
+    const GPTConfig config = saved ? saved->model.config
+                                   : GPTConfig{data.tokenizer.vocab_size(), opt.d_model,
+                                               opt.num_heads, opt.num_layers, opt.seq_len};
     std::mt19937 rng(SEED);
     GPT model = GPT::random(config, rng);
     Adam adam(config, opt.learning_rate);
+
+    std::size_t first_step = 1;
+    if (saved) {
+        const std::size_t done = load_train_state(state_path, rng, model, adam);
+        if (done >= steps) {
+            throw std::invalid_argument(
+                model_path + " has already trained " + std::to_string(done) +
+                " steps; ask for more than that to continue."
+            );
+        }
+        first_step = done + 1;
+        std::cout << "Resuming after step " << done << " (sizes from " << model_path
+                  << "; size options are ignored)\n";
+    }
 
     std::size_t num_params = 0;
     for (const Matrix* p : parameters(static_cast<const GPT&>(model))) {
         num_params += p->rows() * p->cols();
     }
-    std::cout << "Model: " << num_params << " weights (d_model " << opt.d_model
-              << ", " << opt.num_layers << " layers, " << opt.num_heads << " heads), "
-              << steps << " steps of " << opt.batch_size << " x " << opt.seq_len
+    std::cout << "Model: " << num_params << " weights (d_model " << config.d_model
+              << ", " << config.num_layers << " layers, " << config.num_heads << " heads), "
+              << steps << " steps of " << opt.batch_size << " x " << config.max_seq_len
               << " tokens\nLearning rate: warmup " << std::min(opt.warmup, steps)
               << " steps to " << opt.learning_rate << ", cosine decay to "
               << opt.learning_rate * 0.1 << "; gradient norm clipped at " << opt.clip
-              << "\n\n";
+              << "\nSaving to " << model_path << " every " << opt.save_every << " steps\n\n";
+
+    auto save = [&](std::size_t step) {
+        save_checkpoint(model_path, model, data.tokenizer);
+        save_train_state(state_path, step, rng, model, adam);
+    };
 
     auto start = std::chrono::steady_clock::now();
 
-    for (std::size_t step = 1; step <= steps; step++) {
+    for (std::size_t step = first_step; step <= steps; step++) {
         // Several windows stacked into one batch give a steadier step (the
         // loss is their average). One tall batch means big multiplies, which
         // the kernel splits across threads.
-        Window batch = random_batch(data.train, opt.seq_len, opt.batch_size, rng);
+        Window batch = random_batch(data.train, config.max_seq_len, opt.batch_size, rng);
         GPT grads = gpt_loss_and_grads(model, batch.ids, batch.targets,
                                        opt.batch_size).grads;
         const double grad_norm = clip_grad_norm(grads, opt.clip);
@@ -109,9 +144,12 @@ static void train(const std::string& path, std::size_t steps,
                       << "  lr " << lr << "  grad norm " << grad_norm
                       << "  (" << seconds << " s)\n";
         }
+        // Saved after the report, so a resumed run continues with exactly the
+        // random draws an unbroken run would make.
+        if (step % opt.save_every == 0 && step != steps) save(step);
     }
 
-    save_checkpoint(model_path, model, data.tokenizer);
+    save(steps);  // the state too, so a finished run can be extended later
     std::cout << "\nSaved model to " << model_path << "\n";
 }
 
@@ -188,6 +226,10 @@ static std::vector<std::string> take_train_options(const std::vector<std::string
             rest.push_back(a);
             continue;
         }
+        if (a == "--resume") {  // the only option without a value
+            opt.resume = true;
+            continue;
+        }
         if (i + 1 >= args.size()) {
             throw std::invalid_argument("option " + a + " needs a value.");
         }
@@ -201,6 +243,7 @@ static std::vector<std::string> take_train_options(const std::vector<std::string
         else if (a == "--lr") opt.learning_rate = parse_positive(v, a);
         else if (a == "--warmup") opt.warmup = parse_count(v, a);
         else if (a == "--clip") opt.clip = parse_positive(v, a);
+        else if (a == "--save-every") opt.save_every = parse_count(v, a);
         else throw std::invalid_argument("unknown option " + a + ".");
     }
     return rest;
@@ -218,8 +261,10 @@ static void print_usage() {
               << ")  --batch N (" << d.batch_size << ")  --lr X (" << d.learning_rate
               << ")\n"
               << "                          --warmup N (" << d.warmup << ")  --clip X ("
-              << d.clip << ")\n"
+              << d.clip << ")  --save-every N (" << d.save_every << ")  --resume\n"
               << "      the learning rate warms up to --lr, then decays to a tenth of it\n"
+              << "      --resume continues [model file] from its last save; give the same\n"
+              << "      text, steps and options as the original run\n"
               << "  tinyllm generate [model file] [count] [temperature] [prompt]\n"
               << "      defaults: " << DEFAULT_MODEL << " 10 0.8 (no prompt)\n";
 }

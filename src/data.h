@@ -33,6 +33,11 @@ struct Dataset {
 Dataset make_dataset(const std::string& text, double val_fraction = 0.1,
                      std::size_t vocab_size = 0);
 
+// Same, with an existing tokenizer (e.g. a saved model's, to resume
+// training): throws if text has a character it doesn't know.
+Dataset make_dataset(const std::string& text, double val_fraction,
+                     const Tokenizer& tokenizer);
+
 // One training example: targets[i] is the token that comes after ids[i].
 struct Window {
     std::vector<std::size_t> ids;
