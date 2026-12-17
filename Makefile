@@ -42,8 +42,13 @@ LIB_OBJ = $(filter-out $(BUILD)/main.o,$(OBJ))
 
 all: $(TARGET)
 
+# src/gpu.cpp uses OpenCL through Windows' OpenCL.dll (any GPU driver
+# provides it). -l: names the import library exactly, since -static would
+# otherwise refuse a DLL import. Needs MSYS2's opencl-headers and opencl-icd.
+LIBS = -l:libOpenCL.dll.a
+
 $(TARGET): $(OBJ)
-	$(CXX) $(CXXFLAGS) $(OBJ) -o $(TARGET)
+	$(CXX) $(CXXFLAGS) $(OBJ) $(LIBS) -o $(TARGET)
 
 $(BUILD)/%.o: src/%.cpp
 	mkdir -p $(BUILD)
@@ -58,7 +63,7 @@ test: $(TEST_BINS)
 
 $(BUILD)/%.exe: tests/%.cpp $(LIB_OBJ)
 	mkdir -p $(BUILD)
-	$(CXX) $(CXXFLAGS) $< $(LIB_OBJ) -o $@
+	$(CXX) $(CXXFLAGS) $< $(LIB_OBJ) $(LIBS) -o $@
 
 # Optimized build of the program
 release:
@@ -80,7 +85,7 @@ profile:
 
 build/profile/profile.exe: bench/profile.cpp $(LIB_OBJ)
 	mkdir -p $(BUILD)
-	$(CXX) $(CXXFLAGS) $< $(LIB_OBJ) -o $@
+	$(CXX) $(CXXFLAGS) $< $(LIB_OBJ) $(LIBS) -o $@
 
 # Tests with undefined-behavior and std-library bounds checks
 check:

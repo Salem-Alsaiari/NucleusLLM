@@ -26,6 +26,9 @@ public:
 
     std::size_t steps() const;
     double learning_rate() const;
+    double beta1() const { return beta1_; }
+    double beta2() const { return beta2_; }
+    double eps() const { return eps_; }
     void set_learning_rate(double lr);
 
     // The running averages and step count, for saving and resuming training

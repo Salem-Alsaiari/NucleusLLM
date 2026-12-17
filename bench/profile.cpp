@@ -2,14 +2,18 @@
 // Run with: make profile ARGS="[d_model] [layers] [seq_len] [heads] [vocab]"
 // The table is single-threaded on purpose, so it shows the work itself; the
 // last line times a whole 8-window batched step the way train runs it
-// (with all threads, so the table also counts that step).
+// (with all threads, so the table also counts that step). Then the same
+// 8-window step on the GPU (train --gpu), with every kernel's GPU time.
 #include <chrono>
 #include <cstdio>
+#include <optional>
+#include <stdexcept>
 #include <random>
 #include <string>
 #include <vector>
 
 #include "backward.h"
+#include "gpu.h"
 #include "model.h"
 #include "optimizer.h"
 #include "profile.h"
@@ -71,4 +75,24 @@ int main(int argc, char** argv) {
         adam.step(model, gpt_loss_and_grads(model, bids, btargets, batch).grads);
     }
     std::printf("\nfull %zu-window batched step:         %8.2f ms\n", batch, ms_since(t) / reps);
+
+    // The same step on the GPU.
+    std::optional<GpuTrainer> gpu;
+    try {
+        gpu.emplace(model, adam, batch);
+    } catch (const std::runtime_error& e) {
+        std::printf("\nGPU skipped: %s\n", e.what());
+        return 0;
+    }
+    gpu->step(bids, btargets, batch, 1e-3, 1.0);  // warm-up
+#ifdef NUCLEUS_PROFILE
+    prof_reset();
+#endif
+    t = Clock::now();
+    for (int r = 0; r < reps; r++) gpu->step(bids, btargets, batch, 1e-3, 1.0);
+    std::printf("full %zu-window step on the GPU (%s): %8.2f ms\n\n", batch,
+                gpu->device_name().c_str(), ms_since(t) / reps);
+#ifdef NUCLEUS_PROFILE
+    prof_report(reps);
+#endif
 }
